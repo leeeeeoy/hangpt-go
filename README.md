@@ -141,6 +141,35 @@ unset hangpt_token
 
 API 컨테이너의 cgroup 메모리는 유휴 시점 `memory.current` 34.18MiB, 동시 요청 직후 누적 `memory.peak` 133.46MiB, 지속 구간 종료 시 누적 피크 207.18MiB였습니다. 이 값은 API 컨테이너 전체의 누적 메모리 지표입니다.
 
+#### 로컬에서 HTTP 측정 재현
+
+Docker Compose와 Node.js가 필요합니다. 프로젝트 루트에서 아래 명령을 실행하면 별도 프로젝트와 임시 테스트 계정으로 측정하고 종료 시 테스트용 컨테이너, API 이미지, DB 볼륨을 정리합니다. 예시는 비어 있는 로컬 포트 `18086`과 `15438`을 사용합니다.
+
+```sh
+(
+  set -eu
+  umask 077
+  unset APP_PORT POSTGRES_PORT POSTGRES_DB POSTGRES_USER POSTGRES_PASSWORD JWT_SECRET
+  scratch=$(mktemp -d)
+  project="hangpt-login-$(date +%s)-$$"
+  compose() { docker compose -p "$project" --env-file "$scratch/env" -f compose.local.yaml "$@"; }
+  trap 'compose down --volumes --rmi local; rm -f "$scratch/env" "$scratch/password"; rmdir "$scratch"' EXIT
+  {
+    printf '%s\n' APP_PORT=18086 POSTGRES_PORT=15438 POSTGRES_DB=baseline POSTGRES_USER=baseline
+    printf 'POSTGRES_PASSWORD=%s\n' "$(openssl rand -hex 24)"
+    printf 'JWT_SECRET=%s\n' "$(openssl rand -hex 32)"
+  } > "$scratch/env"
+  openssl rand -hex 24 > "$scratch/password"
+  compose up -d --build --wait --wait-timeout 60
+  compose exec -T api hangpt create-admin baseline-admin < "$scratch/password"
+  node scripts/login-baseline.mjs 18086 baseline-admin "$scratch/password"
+)
+```
+
+스크립트는 로컬 루프백으로만 요청을 보내고 리다이렉트를 거부합니다. 동시 8건, 5.2초 휴식, 20초간 125ms 간격으로 160건을 재현합니다. 지속 구간에서 동시 요청 4건의 한도를 넘기 전에 중단하며 각 구간의 HTTP 상태 수, p50·p95, 동시 실행 최고치를 JSON으로 출력합니다. API 컨테이너의 메모리는 별도로 측정합니다.
+
+#### Argon2id 검증 재현
+
 Linux ARM64 Go 1.27.4 컨테이너에서 Argon2id 검증만 5회 벤치마크한 결과 중앙값은 23.54ms/op, 약 19.00MiB/op, 36~37 allocs/op였습니다. `B/op`는 연산당 할당량으로, 위 컨테이너 메모리 지표와 별도로 비교합니다.
 
 ```sh
