@@ -176,6 +176,26 @@ Linux ARM64 Go 1.27.4 컨테이너에서 Argon2id 검증만 5회 벤치마크한
 go test -run '^$' -bench '^BenchmarkArgon2idVerification$' -benchmem -benchtime=1s -count=5 ./internal/auth
 ```
 
+### 로그인 제한 정책 코어
+
+IP와 계정은 각자 최대 엔트리 수와 TTL을 갖습니다. TTL은 빈 버킷이 완전히 충전되는 시간 이상이어야 합니다. 마지막으로 해당 버킷에서 토큰을 차감한 시각부터 TTL을 계산합니다. IP 맵이 가득 차면 신규 IP는 가장 이른 만료를 기다립니다. Account 맵이 가득 차면 신규 계정은 새 항목을 만들지 않고 가중 IP 비용을 사용합니다. 가중 요청이 허용돼도 계정 버킷의 TTL은 연장되지 않습니다.
+
+유효한 요청마다 단일 Mutex를 잡은 뒤 시계를 한 번 조회합니다. 두 맵의 만료 목록은 마지막 차감 순서를 유지하므로 앞에서부터 만료된 항목만 지웁니다. 만료가 없는 요청의 맵·목록 처리는 평균 O(1)이고, 만료 항목이 `k`개인 요청의 청소 비용은 O(k)입니다. 메모리의 엔트리 수는 IP와 계정 한도의 합으로 제한됩니다. 요청이 없는 동안에는 만료 항목이 다음 유효한 요청까지 메모리에 남습니다.
+
+정책 코어는 허용 여부, 재시도 시간, 내부 사유 플래그를 반환합니다. 일반 IP·Global 토큰 부족과 IP·Account 맵 포화를 구분하며, 가중 요청이 허용될 때도 그 사유를 반환합니다. 재시도 시간은 다른 요청이 토큰을 쓰거나 만료 시각을 갱신하지 않을 때의 예상치입니다. HTTP 로그인 핸들러는 기존 제한기를 사용합니다.
+
+```sh
+go test ./internal/auth -run '^$' -bench '^BenchmarkLoginRatePolicy' -benchtime=30x -benchmem
+
+profile_dir=$(mktemp -d)
+go test ./internal/auth -run '^$' -bench 'BenchmarkLoginRatePolicyCleanup/8192-pairs/expired$' \
+  -benchtime=50x -o "$profile_dir/auth.test" \
+  -mutexprofile "$profile_dir/mutex.pprof" -mutexprofilefraction=1
+go tool pprof -top "$profile_dir/auth.test" "$profile_dir/mutex.pprof"
+```
+
+`Fill`은 두 맵을 채울 때의 할당량을 측정합니다. `B/op`는 누적 할당 바이트이며 유지된 힙이나 RSS는 별도 지표입니다. `Cleanup`은 준비 비용을 제외하고 16개 동시 요청의 완료 시간을 측정합니다. 잠금 경합 프로파일까지 비교하려면 같은 조건에서 `expired`와 `active`를 각각 실행합니다. Go 배포판에 `go tool pprof`가 없으면 `(cd "$(go env GOROOT)/src/cmd/pprof" && go build -o "$profile_dir/pprof" .)`로 동봉된 도구를 빌드하고 `"$profile_dir/pprof"`를 실행할 수 있습니다.
+
 ## SQL 변경
 
 `db/schema.sql`과 `db/queries.sql`을 수정한 뒤 아래 명령으로 `internal/db`를 갱신합니다. 이 작업에는 로컬 `sqlc`와 Go가 필요합니다. 생성기는 `sqlc` v1.21.0으로 확인했습니다. `db/schema.sql`은 초기 테이블 생성용입니다. 기존 테이블 정의가 바뀌면 해당 변경을 적용하는 마이그레이션이 필요합니다.
