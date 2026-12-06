@@ -1,0 +1,110 @@
+name: hangpt-prod
+
+x-owner: &owner
+  POSTGRES_DB: ${POSTGRES_DB:?Set POSTGRES_DB in .env.prod}
+  POSTGRES_USER: ${POSTGRES_USER:?Set POSTGRES_USER in .env.prod}
+  POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env.prod}
+
+services:
+  api:
+    image: hangpt-prod-api
+    build: .
+    init: true
+    restart: unless-stopped
+    environment:
+      APP_HOST: 0.0.0.0
+      APP_PORT: ${APP_PORT:?Set APP_PORT in .env.prod}
+      APP_PUBLIC_HOST: ${APP_PUBLIC_HOST:?Set APP_PUBLIC_HOST in .env.prod}
+      POSTGRES_HOST: db
+      POSTGRES_PORT: "5432"
+      POSTGRES_DB: ${POSTGRES_DB:?Set POSTGRES_DB in .env.prod}
+      POSTGRES_USER: hangpt_app
+      POSTGRES_PASSWORD: ${POSTGRES_APP_PASSWORD:?Set POSTGRES_APP_PASSWORD in .env.prod}
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env.prod}
+      TRUSTED_PROXY_IP: 172.31.245.2
+    networks:
+      data:
+      tunnel:
+        ipv4_address: 172.31.245.3
+    depends_on:
+      schema:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -T 3 -O /dev/null http://127.0.0.1:$$APP_PORT/healthz"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+    logging:
+      driver: local
+
+  db:
+    image: postgres:17
+    restart: unless-stopped
+    environment: *owner
+    networks: [data]
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+    logging:
+      driver: local
+
+  schema:
+    image: postgres:17
+    environment:
+      PGHOST: db
+      PGDATABASE: ${POSTGRES_DB:?Set POSTGRES_DB in .env.prod}
+      PGUSER: ${POSTGRES_USER:?Set POSTGRES_USER in .env.prod}
+      PGPASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env.prod}
+      POSTGRES_APP_PASSWORD: ${POSTGRES_APP_PASSWORD:?Set POSTGRES_APP_PASSWORD in .env.prod}
+    command: ["psql", "-X", "--single-transaction", "--set=ON_ERROR_STOP=1", "--file=/schema.sql", "--file=/roles.sql"]
+    volumes:
+      - ./db/schema.sql:/schema.sql:ro
+      - ./db/roles.prod.sql:/roles.sql:ro
+    networks: [data]
+    depends_on:
+      db:
+        condition: service_healthy
+
+  bootstrap-admin:
+    profiles: [tools]
+    image: hangpt-prod-api
+    command: ["create-admin", "${BOOTSTRAP_ADMIN_USERNAME:-}"]
+    environment:
+      <<: *owner
+      POSTGRES_HOST: db
+      POSTGRES_PORT: "5432"
+    networks: [data]
+    depends_on:
+      schema:
+        condition: service_completed_successfully
+
+  cloudflared:
+    profiles: [tunnel]
+    image: cloudflare/cloudflared:2026.12.0
+    command: ["tunnel", "run"]
+    environment:
+      TUNNEL_TOKEN: ${TUNNEL_TOKEN:-}
+    restart: unless-stopped
+    networks:
+      tunnel:
+        ipv4_address: 172.31.245.2
+    depends_on:
+      api:
+        condition: service_healthy
+    logging:
+      driver: local
+
+networks:
+  data:
+    internal: true
+  tunnel:
+    ipam:
+      config:
+        - subnet: 172.31.245.0/28
+
+volumes:
+  postgres_data:

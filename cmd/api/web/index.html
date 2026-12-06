@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>로그인 | Hangpt</title>
+    <link rel="stylesheet" href="/assets/login.css">
+    <link rel="stylesheet" href="/assets/admin.css">
+    <script src="/assets/login.js" type="module"></script>
+  </head>
+  <body>
+    <main class="shell">
+      <header class="brand">Hangpt</header>
+      <div id="account-panel" class="panel">
+        <section id="login" aria-labelledby="login-title">
+          <h1 id="login-title">로그인</h1>
+          <form id="login-form" method="post" aria-describedby="login-status">
+            <div class="field">
+              <label for="username">아이디</label>
+              <input id="username" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required>
+            </div>
+            <div class="field">
+              <label for="password">비밀번호</label>
+              <input id="password" name="password" type="password" autocomplete="current-password" required>
+            </div>
+            <button id="login-button" type="submit" disabled>로그인</button>
+            <p id="login-status" class="status" role="status"></p>
+          </form>
+          <noscript><p class="status">로그인하려면 브라우저에서 JavaScript를 켜 주세요.</p></noscript>
+        </section>
+        <section id="profile" aria-labelledby="profile-title" hidden>
+          <h1 id="profile-title" tabindex="-1">내 계정</h1>
+          <dl class="profile">
+            <div><dt>아이디</dt><dd id="profile-username"></dd></div>
+            <div><dt>권한</dt><dd id="profile-role"></dd></div>
+          </dl>
+          <div class="account-actions">
+            <button id="admin-button" type="button" hidden>관리 화면</button>
+            <button id="logout-button" class="secondary" type="button">로그아웃</button>
+          </div>
+        </section>
+      </div>
+
+      <section id="admin" aria-labelledby="admin-title" hidden>
+        <div class="admin-heading">
+          <h1 id="admin-title" tabindex="-1">운영 관리</h1>
+          <div class="admin-actions">
+            <button id="admin-account" class="secondary" type="button">내 계정</button>
+            <button id="admin-logout" class="secondary" type="button">로그아웃</button>
+          </div>
+        </div>
+
+        <div class="admin-grid">
+          <section class="admin-section" aria-labelledby="logs-title">
+            <div class="section-heading">
+              <div>
+                <h2 id="logs-title">요청 로그</h2>
+                <p class="muted">현재 API에서 처리한 최근 200건</p>
+              </div>
+              <button id="refresh-logs" class="secondary" type="button">로그 새로고침</button>
+            </div>
+            <div class="log-filters">
+              <div class="field">
+                <label for="log-search">경로 또는 요청 ID</label>
+                <input id="log-search" type="search" autocomplete="off">
+              </div>
+              <div class="field">
+                <label for="log-status-filter">상태 코드</label>
+                <select id="log-status-filter">
+                  <option value="">전체</option>
+                  <option value="2">2xx</option>
+                  <option value="3">3xx</option>
+                  <option value="4">4xx</option>
+                  <option value="5">5xx</option>
+                </select>
+              </div>
+            </div>
+            <p id="request-summary" class="muted result-count" role="status"></p>
+            <div id="request-table" class="log-scroll" role="region" aria-label="요청 로그 표" tabindex="0" hidden>
+              <table>
+                <thead><tr><th scope="col">시각</th><th scope="col">메서드</th><th scope="col">상태</th><th scope="col">경로</th><th scope="col">처리 시간</th><th scope="col">요청 ID</th></tr></thead>
+                <tbody id="request-rows"></tbody>
+              </table>
+            </div>
+          </section>
+
+          <section class="admin-section" aria-labelledby="rules-title">
+            <div class="section-heading">
+              <div>
+                <h2 id="rules-title">접근 제어</h2>
+                <p class="muted">서버가 확인한 연결 IP <span id="current-peer"></span></p>
+              </div>
+            </div>
+            <form id="rule-form" method="post">
+              <div class="field">
+                <label for="rule-cidr">차단할 CIDR</label>
+                <input id="rule-cidr" name="cidr" placeholder="예: 192.0.2.0/24" autocapitalize="none" spellcheck="false" autocomplete="off" required>
+              </div>
+              <button id="add-rule" type="submit" disabled>차단 추가</button>
+            </form>
+            <p id="rules-status" class="muted rules-status" role="status"></p>
+            <ul id="rule-list" class="rule-list" aria-label="차단 규칙"></ul>
+          </section>
+        </div>
+      </section>
+    </main>
+  </body>
+</html>

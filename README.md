@@ -1,0 +1,157 @@
+# Hangpt 백엔드
+
+Go 표준 라이브러리 `net/http`로 API를 실행합니다. `sqlc`가 SQL 쿼리를 Go 코드로 생성하고 `pgx/v5`가 PostgreSQL에 연결합니다.
+
+## 브랜치 운영
+
+1. 일상 작업은 `develop`에서 진행하고 로컬에서 검증합니다.
+2. `develop`에서 `main`으로 Pull Request를 열고, 검토를 마치면 병합합니다.
+3. 실제 Tunnel에 연결된 서버에는 병합된 `main`의 커밋을 운영 Compose로 배포합니다. GitHub에 푸시하거나 Pull Request를 병합하는 것만으로 배포되지는 않습니다.
+
+실제 환경 파일과 관리자 비밀번호 파일, DB 백업은 Git에서 제외합니다. 로컬 설정은 커밋된 `.env.example`을 참고합니다.
+
+## 로컬 실행
+
+Docker Compose가 필요합니다. 처음 실행할 때 `.env.local`을 만들고 `POSTGRES_PASSWORD`에 로컬 DB 비밀번호를 넣습니다. `JWT_SECRET`에는 `openssl rand -hex 32`로 생성한 서명 키를 넣습니다. 두 값은 Git에서 제외되는 `.env.local`에 저장합니다.
+
+```sh
+(umask 077; cp -n .env.example .env.local)
+```
+
+프로젝트 디렉터리에서 API를 빌드하고 PostgreSQL을 시작합니다. Compose는 `db/schema.sql`을 적용한 뒤 API를 시작합니다. 기존 로컬 볼륨에도 초기 스키마를 적용하며, `schema` 컨테이너는 성공 시 코드 `0`으로 종료합니다. Go 코드를 바꾼 뒤에도 같은 명령으로 다시 빌드합니다.
+
+```sh
+docker compose --env-file .env.local -f compose.local.yaml up -d --build --wait
+```
+
+기본 포트에서 아래 명령으로 연결을 확인합니다. `/healthz`는 SQL 쿼리 성공 시 `200 OK`와 `ok`를 반환하고, DB에 접속할 수 없으면 `503 Service Unavailable`을 반환합니다.
+
+```sh
+curl -i http://127.0.0.1:8080/healthz
+```
+
+`.env.local`의 `APP_PORT`와 `POSTGRES_PORT`는 호스트에서 접근할 때 쓰는 포트입니다. API 컨테이너는 Compose 네트워크에서 `db:5432`로 DB에 연결합니다. 호스트에 공개되는 포트는 `127.0.0.1`에만 바인딩됩니다.
+
+```sh
+docker compose --env-file .env.local -f compose.local.yaml ps
+docker compose --env-file .env.local -f compose.local.yaml down
+```
+
+`down` 후에도 DB 데이터는 `hangpt_postgres_data` 볼륨에 남습니다. PostgreSQL 이미지는 볼륨을 처음 초기화할 때 환경 파일의 계정과 비밀번호를 적용합니다.
+
+## 운영 서버
+
+운영 프로젝트 `hangpt-prod`는 `.env.prod`, 전용 네트워크, `hangpt-prod_postgres_data` 볼륨을 사용합니다. Go 바이너리는 멀티스테이지 빌드로 만들고 Alpine 런타임에서 일반 사용자로 실행합니다. 운영 API와 PostgreSQL은 Docker 네트워크에서만 수신합니다. API는 스키마 소유자와 분리된 `hangpt_app` 역할로 접속합니다. `.env.prod`에는 기존 DB 설정과 JWT 키 외에 별도로 생성한 `POSTGRES_APP_PASSWORD`가 필요합니다.
+
+```sh
+docker compose --env-file .env.prod -f compose.prod.yaml up -d --build --wait
+docker compose --env-file .env.prod -f compose.prod.yaml ps --all
+```
+
+새 운영 관리자를 생성할 때는 `.env.prod`에 `BOOTSTRAP_ADMIN_USERNAME`을 지정하고, 권한이 제한된 `.admin-password.prod` 파일에 15자 이상의 비밀번호를 저장합니다. 이 변수는 아래 명령에만 쓰이며 이미 생성된 관리자의 아이디는 바꾸지 않습니다.
+
+```sh
+docker compose --env-file .env.prod -f compose.prod.yaml run --rm --no-deps -T bootstrap-admin < .admin-password.prod
+```
+
+Cloudflare Tunnel에 연결할 운영 호스트명은 `.env.prod`의 `APP_PUBLIC_HOST`에 지정합니다. Tunnel 원본 URL은 `http://api:8080`입니다. `APP_PORT`를 변경하면 Tunnel 원본 URL의 포트도 맞춥니다. `.env.prod`에 Tunnel 자격 증명 `TUNNEL_TOKEN`을 저장한 뒤 연결기를 시작합니다.
+
+```sh
+docker compose --env-file .env.prod -f compose.prod.yaml --profile tunnel up -d --wait
+```
+
+운영 접근 제어는 전용 Tunnel 네트워크의 `cloudflared` 주소에서 온 요청의 `CF-Connecting-IP`를 사용합니다. Go는 해당 주소에서 전달한 외부 HTTP 요청을 운영 호스트의 HTTPS 주소로 리다이렉트합니다. 다른 연결은 직접 연결 IP를 사용합니다. 공개 연결을 일시 중지할 때는 해당 Tunnel 연결기를 중지합니다.
+
+```sh
+docker compose --env-file .env.prod -f compose.prod.yaml stop cloudflared
+```
+
+운영 백업 파일에는 사용자 비밀번호 해시 등 운영 데이터가 포함됩니다. 접근 권한이 제한된 경로에 보관합니다.
+
+```sh
+(umask 077; docker compose --env-file .env.prod -f compose.prod.yaml exec -T db sh -ec \
+  'pg_dump -Fc -U "$POSTGRES_USER" -d "$POSTGRES_DB"' > hangpt-prod.dump)
+```
+
+## 요청 로그
+
+Go API는 서버에서 생성한 `X-Request-ID`를 응답에 넣습니다. 같은 ID를 Docker 로그에서 검색하면 HTTP 메서드, 라우트 경로, 상태 코드, 처리 시간(`duration_ms`)을 확인할 수 있습니다.
+
+```sh
+docker compose --env-file .env.local -f compose.local.yaml logs -f api
+```
+
+요청 로그는 등록된 라우트 경로를 기록하고, 일치하는 라우트가 없으면 `unmatched`로 기록합니다. 쿼리 문자열, 요청 본문, 인증 헤더는 로그에서 제외합니다. 주기적으로 실행되는 정상 `/healthz` 요청은 생략하고 실패 응답은 기록합니다.
+
+## 최초 관리자와 인증 API
+
+관리자는 컨테이너 안의 CLI로 생성합니다. 암호는 표준 입력으로 전달하고 `.admin-password`는 로컬에서만 보관합니다. 같은 아이디가 있으면 CLI는 작업을 중단합니다. 이미 비밀번호 파일을 생성했다면 첫 줄을 건너뜁니다.
+
+```sh
+(umask 077; set -C; openssl rand -hex 24 > .admin-password)
+docker compose --env-file .env.local -f compose.local.yaml exec -T api hangpt create-admin admin < .admin-password
+```
+
+`POST /auth/login`은 `username`과 `password`를 받아 `access_token`, `token_type`, `expires_in`을 반환합니다. `GET /users/me`는 Bearer 토큰을 받아 현재 계정의 `id`, `username`, `role`을 반환합니다. 아이디는 소문자로 정규화하며 역할의 기본값은 `USER`입니다.
+
+브라우저에서 `http://127.0.0.1:8080/`을 열고 `admin`과 `.admin-password`의 비밀번호로 로그인할 수 있습니다. 화면에는 아이디와 권한이 표시됩니다. JWT를 브라우저 저장소에 보관하지 않으므로 새로고침하면 로그인 화면으로 돌아갑니다.
+
+### 관리자 화면
+
+`ADMIN`으로 로그인한 뒤 **관리 화면**을 엽니다. 요청 로그는 API 프로세스의 최근 200건을 표시하며 경로, 요청 ID, 상태 코드로 필터링할 수 있습니다. API를 재시작하면 화면의 목록은 새로 쌓입니다. 컨테이너의 요청 로그는 Docker 로그에서 조회합니다.
+
+접근 제어에서 IPv4·IPv6 CIDR을 추가하면 해당 범위에서 오는 요청을 `403`으로 거부합니다. 규칙은 PostgreSQL에 저장되고, 목록에서 해제하면 다음 요청부터 반영됩니다. 서버는 화면에 표시된 IP를 사용합니다. Docker를 경유하는 로컬 요청은 여러 사용자가 동일한 IP로 보일 수 있습니다. 현재 관리자 IP를 포함한 CIDR은 추가할 수 없습니다. `/healthz`는 DB 상태를 확인하기 위해 이 차단 규칙의 적용 범위에서 제외됩니다. 규칙 조회에 실패하면 그 외 요청은 `503`으로 거부됩니다.
+
+`GET /admin/requests`과 `GET/POST /admin/access-rules`, `DELETE /admin/access-rules/{id}`는 서버에서 현재 `ADMIN` 역할을 요구합니다. 규칙 변경은 작업자의 사용자 ID와 규칙 ID로 Docker 로그에 남습니다. 외부 공개 전에 `/admin/` 경로의 접근 정책과 신뢰할 프록시 경로를 별도로 설정합니다.
+
+연결 IP가 바뀌어 관리 화면에 접근할 수 없으면 Mac의 로컬 Docker에서 다음 명령으로 차단 규칙의 ID를 확인할 수 있습니다.
+
+```sh
+docker compose --env-file .env.local -f compose.local.yaml exec db sh -c \
+  'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT id, network FROM access_rules ORDER BY id"'
+```
+
+복구가 필요할 때는 해당 ID의 규칙을 PostgreSQL에서 해제한 뒤 다시 로그인합니다.
+
+### 터미널에서 인증 API 확인
+
+아래 예시는 `jq`를 사용합니다.
+
+```sh
+hangpt_token=$(jq -cn --rawfile password .admin-password \
+  '{username: "admin", password: ($password | rtrimstr("\n"))}' |
+  curl -fsS -H 'Content-Type: application/json' --data-binary @- \
+    http://127.0.0.1:8080/auth/login | jq -er .access_token)
+printf 'Authorization: Bearer %s\n' "$hangpt_token" |
+  curl -fsS -H @- http://127.0.0.1:8080/users/me
+unset hangpt_token
+```
+
+비밀번호는 사용자별 랜덤 솔트를 사용한 Argon2id 해시로 저장합니다. JWT는 HS256으로 서명하고 15분 뒤 만료됩니다. API는 JWT 서명과 발급자, 대상, 만료 시간을 검증하고 현재 역할을 DB에서 읽습니다. 로그인 요청 제한은 로컬 API 프로세스 단위로 적용됩니다. 외부에 공개할 환경에는 HTTPS와 공유 로그인 요청 제한을 설정해야 합니다.
+
+### 로그인 제한 개선 기준선
+
+2026-12-06에 별도 로컬 Docker 프로젝트와 테스트 계정으로 기존 `x/time/rate` 로그인 경로를 측정했습니다. 가득 찬 버킷에 8건을 동시에 보낸 뒤 5.2초를 쉬고, 125ms 간격으로 160건을 보냈습니다. 지속 요청은 최대 4건을 동시에 진행하는 조건이었습니다.
+
+| 측정 구간 | 로그인 `200` | 제한 `429` | 성공 응답 지연 |
+| --- | ---: | ---: | --- |
+| 동시 8건 | 5 | 3 | p50 40.29ms, p95 54.59ms |
+| 20초간 160건 | 24 | 136 | p50 36.08ms, p95 49.36ms |
+| 지속 구간의 첫 5초 이후 15초 | 15 | 104 | 성공 초당 1.00건 |
+
+API 컨테이너의 cgroup 메모리는 유휴 시점 `memory.current` 34.18MiB, 동시 요청 직후 누적 `memory.peak` 133.46MiB, 지속 구간 종료 시 누적 피크 207.18MiB였습니다. 이 값은 API 컨테이너 전체의 누적 메모리 지표입니다.
+
+Linux ARM64 Go 1.27.4 컨테이너에서 Argon2id 검증만 5회 벤치마크한 결과 중앙값은 23.54ms/op, 약 19.00MiB/op, 36~37 allocs/op였습니다. `B/op`는 연산당 할당량으로, 위 컨테이너 메모리 지표와 별도로 비교합니다.
+
+```sh
+go test -run '^$' -bench '^BenchmarkArgon2idVerification$' -benchmem -benchtime=1s -count=5 ./internal/auth
+```
+
+## SQL 변경
+
+`db/schema.sql`과 `db/queries.sql`을 수정한 뒤 아래 명령으로 `internal/db`를 갱신합니다. 이 작업에는 로컬 `sqlc`와 Go가 필요합니다. 생성기는 `sqlc` v1.21.0으로 확인했습니다. `db/schema.sql`은 초기 테이블 생성용입니다. 기존 테이블 정의가 바뀌면 해당 변경을 적용하는 마이그레이션이 필요합니다.
+
+```sh
+sqlc generate
+go test ./...
+```

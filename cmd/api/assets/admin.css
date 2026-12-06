@@ -1,0 +1,161 @@
+.account-actions {
+  display: grid;
+  gap: .75rem;
+}
+
+.shell.is-admin {
+  align-self: start;
+  inline-size: min(100%, 76rem);
+}
+
+.admin-heading, .section-heading, .admin-actions {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .75rem;
+}
+
+.admin-heading {
+  border-block-start: 1px solid #cbd7cb;
+  padding-block: 1.25rem 1.5rem;
+}
+
+.admin-heading h1, .section-heading h2 {
+  margin: 0;
+}
+
+.admin-actions button, .section-heading button, .rule-list button {
+  inline-size: auto;
+  min-block-size: 2.625rem;
+  padding: .5rem .75rem;
+  font-size: .875rem;
+}
+
+.admin-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(16rem, 19rem);
+  align-items: start;
+  gap: 1rem;
+}
+
+.admin-section {
+  border: 1px solid #cbd7cb;
+  border-radius: 1rem;
+  background: #fffefa;
+  padding: clamp(1rem, 2.5vw, 1.375rem);
+  min-inline-size: 0;
+}
+
+.section-heading h2 {
+  font-size: 1.25rem;
+  letter-spacing: -.025em;
+}
+
+.muted {
+  color: var(--muted);
+  font-size: .875rem;
+  line-height: 1.45;
+  margin: .375rem 0 0;
+}
+
+#current-peer {
+  color: #1a2a25;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+
+.log-filters {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 7.5rem;
+  gap: .75rem;
+  margin-block: 1.25rem .75rem;
+}
+
+.log-filters select {
+  min-block-size: 3rem;
+  border: 1px solid #879a8e;
+  border-radius: .5rem;
+  padding-inline: .625rem;
+  font: inherit;
+  color: inherit;
+  background-color: #fff;
+}
+
+.log-scroll {
+  overflow: auto;
+  max-block-size: 34rem;
+  margin-block-start: .5rem;
+  scrollbar-color: #879a8e #eef2eb;
+}
+
+table {
+  inline-size: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: .8125rem;
+  text-align: start;
+  font-variant-numeric: tabular-nums;
+}
+
+thead {
+  position: sticky;
+  inset-block-start: 0;
+  background: #edf2e9;
+}
+
+th, td {
+  border-block-end: 1px solid #dce4db;
+  padding: .625rem .5rem;
+  text-align: start;
+  white-space: nowrap;
+}
+
+.status-code {
+  font-weight: 700;
+}
+
+.status-2xx { color: #225845; }
+.status-4xx { color: #874919; }
+.status-5xx { color: #9a3424; }
+
+#rule-form {
+  margin-block: 1.25rem .875rem;
+  gap: .75rem;
+}
+
+.rule-list {
+  list-style: none;
+  margin-block: .5rem 0;
+  padding: 0;
+}
+
+.rule-list li {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: .5rem;
+  border-block-start: 1px solid #dce4db;
+  padding-block: .5rem;
+}
+
+.rule-list code {
+  overflow-wrap: anywhere;
+  font-size: .875rem;
+}
+
+@media (max-width: 52rem) {
+  .admin-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .log-scroll {
+    max-block-size: 19rem;
+  }
+}
+
+@media (max-width: 25rem) {
+  .log-filters {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

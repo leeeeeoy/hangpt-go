@@ -1,0 +1,154 @@
+:root {
+  color-scheme: light;
+  font-family: -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Malgun Gothic", system-ui, sans-serif;
+  color: #1a2a25;
+  background: #eaf0e9;
+  accent-color: #225845;
+  --accent: #225845;
+  --muted: #495951;
+}
+
+*, *::before, *::after {
+  box-sizing: border-box;
+}
+
+body {
+  min-block-size: 100svh;
+  margin: 0;
+  padding: 2rem 1rem;
+  display: grid;
+  place-items: center;
+}
+
+.shell {
+  inline-size: min(100%, 26rem);
+}
+
+.brand {
+  margin-block-end: 1rem;
+  color: var(--accent);
+  font-size: 1.375rem;
+  font-weight: 750;
+  letter-spacing: -.035em;
+}
+
+.panel {
+  padding: clamp(1.5rem, 5vw, 2.25rem);
+  border: 1px solid #cbd7cb;
+  border-radius: 1rem;
+  background: #fffefa;
+}
+
+h1 {
+  margin-block: 0 1.75rem;
+  font-size: 1.75rem;
+  font-weight: 700;
+  letter-spacing: -.035em;
+  line-height: 1.2;
+}
+
+form, .field {
+  display: grid;
+  gap: 1.125rem;
+}
+
+.field {
+  gap: .5rem;
+}
+
+label {
+  font-size: .9375rem;
+  font-weight: 650;
+}
+
+input, button {
+  min-block-size: 3rem;
+  border: 1px solid #879a8e;
+  border-radius: .5rem;
+  padding: .625rem .875rem;
+  font: inherit;
+}
+
+input {
+  inline-size: 100%;
+  color: inherit;
+  background: #fff;
+  caret-color: var(--accent);
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+
+::selection {
+  color: #1a2a25;
+  background: #cee5d6;
+}
+
+button {
+  inline-size: 100%;
+  border-color: var(--accent);
+  color: #fff;
+  background: var(--accent);
+  font-weight: 700;
+  cursor: pointer;
+}
+
+button:hover:not(:disabled) {
+  background: #174331;
+}
+
+button:disabled {
+  border-color: #54675b;
+  background: #54675b;
+  cursor: wait;
+}
+
+.status {
+  margin: 0;
+  color: var(--muted);
+  font-size: .875rem;
+  line-height: 1.55;
+}
+
+.status:empty {
+  position: absolute;
+}
+
+.status.is-error {
+  color: #9a3424;
+}
+
+.profile {
+  margin-block: 0 1.5rem;
+  border-block-start: 1px solid #dce4db;
+}
+
+.profile div {
+  display: grid;
+  grid-template-columns: 4rem minmax(0, 1fr);
+  gap: .75rem;
+  padding-block: .875rem;
+  border-block-end: 1px solid #dce4db;
+}
+
+.profile dt {
+  color: var(--muted);
+}
+
+.profile dd {
+  margin: 0;
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+
+.secondary {
+  border-color: #879a8e;
+  color: var(--accent);
+  background: transparent;
+}
+
+.secondary:hover:not(:disabled) {
+  background: #eaf0e9;
+}

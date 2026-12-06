@@ -1,0 +1,6 @@
+.git
+.env
+.env.*
+.admin-password
+.admin-password.*
+hangpt-prod.dump
