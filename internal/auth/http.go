@@ -70,8 +70,8 @@ func (a *API) login(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusTooManyRequests, "too many login attempts")
 		return
 	}
-	username := strings.ToLower(input.Username)
-	if !ValidUsername(username) || input.Password == "" || len(input.Password) > MaxPasswordBytes {
+	username, validUsername := NormalizeUsername(input.Username)
+	if !validUsername || input.Password == "" || len(input.Password) > MaxPasswordBytes {
 		writeError(w, http.StatusUnauthorized, "invalid credentials")
 		return
 	}
@@ -186,4 +186,15 @@ func writeJSON(w http.ResponseWriter, status int, data any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(data)
+}
+
+func retryAfterSeconds(delay time.Duration) int64 {
+	if delay <= 0 {
+		return 0
+	}
+	seconds := delay / time.Second
+	if delay%time.Second != 0 {
+		seconds++
+	}
+	return int64(seconds)
 }

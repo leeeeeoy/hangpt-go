@@ -178,23 +178,31 @@ go test -run '^$' -bench '^BenchmarkArgon2idVerification$' -benchmem -benchtime=
 
 ### 로그인 제한 정책 코어
 
+정책 코어와 테스트는 `internal/auth/ratelimit`에 있습니다. 호출자는 `ratelimit.New`에 설정, 시계 함수, 사용자 이름 정규화·검증 함수를 전달합니다. 인증에서 사용할 함수는 `auth.NormalizeUsername`입니다. 정책의 재시도 시간은 `time.Duration`이며 HTTP 헤더용 초 단위 변환은 `auth`의 HTTP 계층이 담당합니다.
+
 IP와 계정은 각자 최대 엔트리 수와 TTL을 갖습니다. TTL은 빈 버킷이 완전히 충전되는 시간 이상이어야 합니다. 마지막으로 해당 버킷에서 토큰을 차감한 시각부터 TTL을 계산합니다. IP 맵이 가득 차면 신규 IP는 가장 이른 만료를 기다립니다. Account 맵이 가득 차면 신규 계정은 새 항목을 만들지 않고 가중 IP 비용을 사용합니다. 가중 요청이 허용돼도 계정 버킷의 TTL은 연장되지 않습니다.
 
 유효한 요청마다 단일 Mutex를 잡은 뒤 시계를 한 번 조회합니다. 두 맵의 만료 목록은 마지막 차감 순서를 유지하므로 앞에서부터 만료된 항목만 지웁니다. 만료가 없는 요청의 맵·목록 처리는 평균 O(1)이고, 만료 항목이 `k`개인 요청의 청소 비용은 O(k)입니다. 메모리의 엔트리 수는 IP와 계정 한도의 합으로 제한됩니다. 요청이 없는 동안에는 만료 항목이 다음 유효한 요청까지 메모리에 남습니다.
 
 정책 코어는 허용 여부, 재시도 시간, 내부 사유 플래그를 반환합니다. 일반 IP·Global 토큰 부족과 IP·Account 맵 포화를 구분하며, 가중 요청이 허용될 때도 그 사유를 반환합니다. 재시도 시간은 다른 요청이 토큰을 쓰거나 만료 시각을 갱신하지 않을 때의 예상치입니다. HTTP 로그인 핸들러는 기존 제한기를 사용합니다.
 
+시계 함수는 정책의 수명 동안 같은 시간 소스에서 값을 반환해야 합니다. `time.Now` 값을 그대로 전달하면 비교와 시간 차이 계산에 단조 시각을 사용할 수 있습니다. 각 버킷은 자신의 마지막 충전 시각보다 이전 샘플에서 충전되지 않습니다. 새 차감의 TTL 기준 시각은 정책이 마지막으로 차감을 기록한 시각보다 앞당기지 않습니다. 이미 청소된 항목은 시계가 되돌아가도 복원되지 않으며, 같은 키가 나중에 허용되면 새 버킷이 만들어집니다. [Go의 단조 시계](https://pkg.go.dev/time#hdr-Monotonic_Clocks)
+
 ```sh
-go test ./internal/auth -run '^$' -bench '^BenchmarkLoginRatePolicy' -benchtime=30x -benchmem
+go test -race -count=100 ./internal/auth/ratelimit
+go test ./internal/auth/ratelimit -run '^$' -bench '^BenchmarkPolicy(Fill|Cleanup)$' -benchtime=30x -benchmem
+go test ./internal/auth/ratelimit -run '^$' -bench '^BenchmarkPolicyRetainedHeap$' -benchtime=5x -count=3
 
 profile_dir=$(mktemp -d)
-go test ./internal/auth -run '^$' -bench 'BenchmarkLoginRatePolicyCleanup/8192-pairs/expired$' \
-  -benchtime=50x -o "$profile_dir/auth.test" \
+go test ./internal/auth/ratelimit -run '^$' -bench 'BenchmarkPolicyCleanup/8192-pairs/expired$' \
+  -benchtime=50x -o "$profile_dir/ratelimit.test" \
   -mutexprofile "$profile_dir/mutex.pprof" -mutexprofilefraction=1
-go tool pprof -top "$profile_dir/auth.test" "$profile_dir/mutex.pprof"
+go tool pprof -top "$profile_dir/ratelimit.test" "$profile_dir/mutex.pprof"
 ```
 
-`Fill`은 두 맵을 채울 때의 할당량을 측정합니다. `B/op`는 누적 할당 바이트이며 유지된 힙이나 RSS는 별도 지표입니다. `Cleanup`은 준비 비용을 제외하고 16개 동시 요청의 완료 시간을 측정합니다. 잠금 경합 프로파일까지 비교하려면 같은 조건에서 `expired`와 `active`를 각각 실행합니다. Go 배포판에 `go tool pprof`가 없으면 `(cd "$(go env GOROOT)/src/cmd/pprof" && go build -o "$profile_dir/pprof" .)`로 동봉된 도구를 빌드하고 `"$profile_dir/pprof"`를 실행할 수 있습니다.
+`Fill`의 `B/op`는 두 맵을 채우는 동안 누적 할당된 바이트입니다. `Cleanup`은 준비 비용을 제외하고 16개 동시 요청의 완료 시간을 측정합니다. 잠금 경합은 같은 조건에서 `expired`와 `active`를 비교합니다. Go 배포판에 `go tool pprof`가 없으면 `(cd "$(go env GOROOT)/src/cmd/pprof" && go build -o "$profile_dir/pprof" .)`로 동봉된 도구를 빌드하고 `"$profile_dir/pprof"`를 실행할 수 있습니다.
+
+`RetainedHeap`은 테스트 키를 준비한 뒤 기준값을 잡고, 두 맵을 채운 직후와 전체 만료 후 한 쌍을 다시 등록한 직후의 `HeapAlloc` 차이를 각각 GC 후 측정합니다. `full-heap-B/op`와 `post-expiry-heap-B/op`는 고정된 테스트 프로세스에서 관찰한 추정치입니다. 맵 엔트리 한도는 키 개수를 제한합니다. 실제 메모리에는 맵의 내부 저장 공간, 만료 목록, 키 문자열과 런타임 비용이 포함됩니다. 엔트리를 삭제한 뒤에도 맵의 저장 공간과 Go 런타임이 확보한 메모리가 남을 수 있습니다. 프로세스 RSS에는 스택 등 다른 메모리도 포함되므로 RSS를 비교할 때는 프로세스 수준에서 별도로 측정합니다. [Go의 메모리 지표](https://pkg.go.dev/runtime#MemStats)
 
 ## SQL 변경
 

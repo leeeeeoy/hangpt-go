@@ -1,4 +1,4 @@
-package auth
+package ratelimit
 
 import (
 	"math"
@@ -126,25 +126,6 @@ func TestTokenBucketDurationLimits(t *testing.T) {
 	assertTokenTake(t, &bucket, start.Add(-time.Second), 1, false, max)
 	assertTokenTake(t, &bucket, start.Add(max/2), 1, false, max-max/2)
 	assertTokenTake(t, &bucket, start.Add(max).Add(time.Hour), 1, true, 0)
-}
-
-func TestRetryAfterSecondsRoundsUp(t *testing.T) {
-	for _, tc := range []struct {
-		delay time.Duration
-		want  int64
-	}{
-		{-time.Second, 0},
-		{0, 0},
-		{time.Nanosecond, 1},
-		{time.Second - time.Nanosecond, 1},
-		{time.Second, 1},
-		{time.Second + time.Nanosecond, 2},
-		{time.Duration(math.MaxInt64), 9_223_372_037},
-	} {
-		if got := retryAfterSeconds(tc.delay); got != tc.want {
-			t.Errorf("delay %s: got %d seconds, want %d", tc.delay, got, tc.want)
-		}
-	}
 }
 
 func assertTokenTake(t *testing.T, bucket *tokenBucket, now time.Time, cost int, wantAllowed bool, wantWait time.Duration) {

@@ -122,8 +122,8 @@ func openDB() (*pgxpool.Pool, error) {
 }
 
 func createAdmin(queries *db.Queries, username string, input io.Reader) error {
-	username = strings.ToLower(username)
-	if !auth.ValidUsername(username) {
+	username, valid := auth.NormalizeUsername(username)
+	if !valid {
 		return errors.New("username must be 3–64 ASCII letters, digits, dots, underscores or hyphens and start with a letter or digit")
 	}
 

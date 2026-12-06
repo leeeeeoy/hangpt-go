@@ -1,4 +1,4 @@
-package auth
+package ratelimit
 
 import (
 	"errors"
@@ -54,15 +54,4 @@ func (b *tokenBucket) tryTake(now time.Time, cost int) (allowed bool, retryAfter
 	}
 	b.balance -= required
 	return true, 0, nil
-}
-
-func retryAfterSeconds(delay time.Duration) int64 {
-	if delay <= 0 {
-		return 0
-	}
-	seconds := delay / time.Second
-	if delay%time.Second != 0 {
-		seconds++
-	}
-	return int64(seconds)
 }
