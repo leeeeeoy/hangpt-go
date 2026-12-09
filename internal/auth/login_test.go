@@ -251,6 +251,106 @@ func TestLoginInputFailuresDoNotSpendBudget(t *testing.T) {
 	}
 }
 
+func TestLoginCanceledBeforePolicyKeepsBudget(t *testing.T) {
+	var lookups, hashes int
+	queries := db.New(testQueries{queryRow: func(context.Context, string, ...any) pgx.Row {
+		lookups++
+		return testRow(func(...any) error { return pgx.ErrNoRows })
+	}})
+	config := loginTestConfig()
+	config.GlobalBurst = 1
+	api := newTestAPI(t, queries, config, func() time.Time { return time.Unix(1000, 0) })
+	api.verifyPassword = func(_, _ string) (bool, error) {
+		hashes++
+		return false, nil
+	}
+
+	req := loginRequest("192.0.2.1", "alice", "test-password", nil)
+	ctx, cancel := context.WithCancel(req.Context())
+	cancel()
+	res := httptest.NewRecorder()
+	api.Login(res, req.WithContext(ctx))
+	if lookups != 0 || hashes != 0 || res.Body.Len() != 0 {
+		t.Fatalf("canceled request: %d lookups, %d hashes, body %q", lookups, hashes, res.Body.String())
+	}
+
+	entry := new(LoginLog)
+	res = httptest.NewRecorder()
+	api.Login(res, loginRequest("192.0.2.1", "alice", "test-password", entry))
+	if res.Code != http.StatusUnauthorized || lookups != 1 || hashes != 1 || !entry.RateDecision.Allowed || entry.RateDecision.Reasons != 0 {
+		t.Fatalf("next login: status %d, %d lookups, %d hashes, decision %+v", res.Code, lookups, hashes, entry.RateDecision)
+	}
+}
+
+func TestLoginCanceledDuringPolicySkipsLookupWithoutRefund(t *testing.T) {
+	queries := db.New(testQueries{queryRow: func(context.Context, string, ...any) pgx.Row {
+		t.Fatal("canceled request reached the login user query")
+		return nil
+	}})
+	config := loginTestConfig()
+	config.GlobalBurst = 1
+	var cancelDuringPolicy context.CancelFunc
+	api := newTestAPI(t, queries, config, func() time.Time {
+		if cancelDuringPolicy != nil {
+			cancelDuringPolicy()
+		}
+		return time.Unix(1000, 0)
+	})
+	api.verifyPassword = func(_, _ string) (bool, error) {
+		t.Fatal("canceled request reached the hash verifier")
+		return false, nil
+	}
+
+	req := loginRequest("192.0.2.1", "alice", "test-password", nil)
+	ctx, cancel := context.WithCancel(req.Context())
+	defer cancel()
+	cancelDuringPolicy = cancel
+	res := httptest.NewRecorder()
+	api.Login(res, req.WithContext(ctx))
+	if ctx.Err() != context.Canceled || res.Body.Len() != 0 {
+		t.Fatalf("canceled request: context %v, body %q", ctx.Err(), res.Body.String())
+	}
+	cancelDuringPolicy = nil
+
+	res = httptest.NewRecorder()
+	api.Login(res, loginRequest("192.0.2.1", "alice", "test-password", nil))
+	if res.Code != http.StatusTooManyRequests || res.Header().Get("Retry-After") != "1" {
+		t.Fatalf("expected the spent budget to remain spent: status %d, headers %v", res.Code, res.Header())
+	}
+}
+
+func TestLoginDeadlineResponses(t *testing.T) {
+	lookupCalls := 0
+	var canceledLookup context.Context
+	queries := db.New(testQueries{queryRow: func(ctx context.Context, _ string, _ ...any) pgx.Row {
+		lookupCalls++
+		canceledLookup = ctx
+		return testRow(func(...any) error { return context.DeadlineExceeded })
+	}})
+	api := newTestAPI(t, queries, loginTestConfig(), time.Now)
+	api.verifyPassword = func(_, _ string) (bool, error) {
+		t.Error("deadline failure reached the hash verifier")
+		return false, nil
+	}
+
+	req := loginRequest("192.0.2.1", "alice", "test-password", nil)
+	expired, cancel := context.WithDeadline(req.Context(), time.Unix(1, 0))
+	defer cancel()
+	res := httptest.NewRecorder()
+	api.Login(res, req.WithContext(expired))
+	if res.Code != http.StatusServiceUnavailable || res.Body.String() != "{\"error\":\"request deadline exceeded\"}\n" ||
+		res.Header().Get("Cache-Control") != "no-store" || lookupCalls != 0 {
+		t.Errorf("request deadline: status %d, calls %d, headers %v, body %q", res.Code, lookupCalls, res.Header(), res.Body.String())
+	}
+
+	res = httptest.NewRecorder()
+	api.Login(res, loginRequest("192.0.2.1", "alice", "test-password", nil))
+	if res.Code != http.StatusServiceUnavailable || res.Body.String() != "{\"error\":\"authentication unavailable\"}\n" ||
+		lookupCalls != 1 || canceledLookup == nil || canceledLookup.Err() != context.Canceled {
+		t.Errorf("DB deadline: status %d, calls %d, body %q", res.Code, lookupCalls, res.Body.String())
+	}
+}
+
 func TestLoginPolicyErrorStopsAuthentication(t *testing.T) {
 	queries := db.New(testQueries{queryRow: func(context.Context, string, ...any) pgx.Row {
 		t.Fatal("policy error reached the login user query")

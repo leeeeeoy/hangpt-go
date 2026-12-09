@@ -85,7 +85,9 @@ docker compose --env-file .env.local -f compose.local.yaml logs -f api
 
 로그인 요청이 가중 IP 비용을 내고 제한기를 통과하거나 제한에 걸리면 같은 컨테이너 요청 로그에 `login_rate_outcome`(`weighted` 또는 `limited`)과 `login_rate_reasons`가 추가됩니다. 사유는 `ip_budget`, `global_budget`, `ip_capacity`, `account_capacity`, `account_depleted` 중 하나 이상입니다. 계정 이름과 IP는 이 필드에 기록하지 않습니다. 관리자 화면의 최근 200건과 HTTP 에러 응답은 기존 형식을 유지합니다.
 
-해시 슬롯 포화와 해시 검증 오류는 같은 로그의 `login_hash_outcome`에 각각 `saturated`, `error`로 기록됩니다. 일반적인 비밀번호 불일치는 이 필드를 추가하지 않습니다. 응답을 쓰기 전에 요청이 취소되면 요청 로그와 관리자 기록에 `499`로 표시합니다. 로그에는 비밀번호, 해시 문자열, JWT, 요청 본문을 기록하지 않습니다.
+해시 슬롯 포화와 해시 검증 오류는 같은 로그의 `login_hash_outcome`에 각각 `saturated`, `error`로 기록됩니다. 일반적인 비밀번호 불일치는 이 필드를 추가하지 않습니다. 로그에는 비밀번호, 해시 문자열, JWT, 요청 본문을 기록하지 않습니다.
+
+응답 상태를 쓰지 않고 정상 종료하면 `200`으로 기록합니다. 응답 전에 요청 Context가 취소되면 로그와 관리자 목록에만 `499`로 표시합니다. 요청 전체의 기한이 지났고 응답 상태를 아직 쓰지 않았다면 `503`을 반환합니다. 로그인은 `{"error":"request deadline exceeded"}`를 반환하고, 핸들러가 응답을 쓰지 않고 끝난 경우 요청 로거가 일반 텍스트 응답을 작성합니다. 로그의 `request_context_error`는 핸들러가 끝날 때 관찰한 요청 Context 상태를 `canceled` 또는 `deadline_exceeded`로 표시합니다. 응답에 이미 기록된 상태는 유지합니다. 로그인 DB 조회에만 적용된 2초 제한이 초과되면 기존 `503` 및 `{"error":"authentication unavailable"}`를 반환합니다. 요청 Context에 기한 초과가 없으면 `request_context_error`도 기록하지 않습니다.
 
 ## HTTP 요청 처리 순서
 
@@ -161,6 +163,8 @@ unset hangpt_token
 로그인은 `Cache-Control: no-store`를 설정하고, 8KiB 이내의 JSON과 필드를 검증합니다. 형식이 유효하면 검증된 IP와 정규화된 이름으로 토큰을 평가합니다. 제한을 통과한 요청은 사용자 조회 후 실제 또는 Dummy Argon2id 검증을 시도합니다. 파싱에 성공했지만 아이디나 비밀번호 형식이 잘못된 요청은 `401`로 끝나며 토큰을 사용하지 않습니다. 앞단 HTTP 파싱과 CIDR 조회에는 로그인 정책이 적용되지 않습니다.
 
 거부 시 `429`와 `{"error":"too many login attempts"}`를 반환합니다. `Retry-After`는 정책의 대기 시간을 정수 초로 올림한 값입니다. 그 사이에 다른 요청이 토큰을 사용하면 더 기다릴 수 있습니다. 외부 응답에 개별 버킷 사유는 포함하지 않습니다. 검증된 IP가 없거나 정책이 오류를 반환하면 사용자 조회와 해시 검증을 중단하고 `503`을 반환합니다.
+
+로그인은 정책 평가 직전과 평가를 마친 직후에 요청 Context를 확인합니다. 미리 취소된 요청은 토큰을 차감하거나 로그인 사용자 조회를 실행하지 않습니다. 취소 확인 직후에 취소가 도착하면 이미 토큰을 차감했거나 DB 조회에 진입했을 수 있습니다. 반영된 차감은 유지하며, DB 조회에는 요청 취소가 전파됩니다.
 
 ### Argon2id 동시 실행 제한
 

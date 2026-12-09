@@ -69,14 +69,21 @@ func logRequests(mux *http.ServeMux, logger *slog.Logger, recent *recentRequests
 			response := &requestLogWriter{ResponseWriter: w}
 			next.ServeHTTP(response, r)
 
-			completed := time.Now()
+			contextErr := ctx.Err()
 			status := response.status
 			if status == 0 {
-				status = http.StatusOK
-				if ctx.Err() == context.Canceled {
+				switch contextErr {
+				case context.Canceled:
 					status = statusClientClosedRequest
+				case context.DeadlineExceeded:
+					response.Header().Set("Cache-Control", "no-store")
+					http.Error(response, "request deadline exceeded", http.StatusServiceUnavailable)
+					status = response.status
+				default:
+					status = http.StatusOK
 				}
 			}
+			completed := time.Now()
 			pattern := r.Pattern
 			if pattern == "" && r.RequestURI != "*" {
 				// The mux may have received a context copy, or access may have denied the request before routing.
@@ -100,6 +107,12 @@ func logRequests(mux *http.ServeMux, logger *slog.Logger, recent *recentRequests
 				slog.String("path", entry.Path),
 				slog.Int("status", entry.Status),
 				slog.Float64("duration_ms", entry.DurationMS),
+			}
+			switch contextErr {
+			case context.Canceled:
+				attrs = append(attrs, slog.String("request_context_error", "canceled"))
+			case context.DeadlineExceeded:
+				attrs = append(attrs, slog.String("request_context_error", "deadline_exceeded"))
 			}
 			if decision := loginLog.RateDecision; decision.Reasons != 0 {
 				outcome := "limited"

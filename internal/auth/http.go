@@ -71,18 +71,26 @@ func (a *API) Login(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "invalid credentials")
 		return
 	}
-	ip, ok := requestctx.ClientIP(r.Context())
+	ctx := r.Context()
+	ip, ok := requestctx.ClientIP(ctx)
 	if !ok {
 		writeError(w, http.StatusServiceUnavailable, "authentication unavailable")
 		return
 	}
+	if stopLoginOnContextDone(w, ctx) {
+		return
+	}
 	decision, err := a.loginLimit.TryTake(ip, username)
+	// If cancellation arrived during evaluation, keep any debit already committed.
+	if stopLoginOnContextDone(w, ctx) {
+		return
+	}
 	if err != nil {
 		log.Printf("login rate policy failed: %v", err)
 		writeError(w, http.StatusServiceUnavailable, "authentication unavailable")
 		return
 	}
-	loginLog := loginLogFromContext(r.Context())
+	loginLog := loginLogFromContext(ctx)
 	if loginLog != nil {
 		loginLog.RateDecision = decision
 	}
@@ -92,11 +100,10 @@ func (a *API) Login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ctx := r.Context()
 	lookupCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	user, err := a.queries.GetLoginUser(lookupCtx, username)
 	cancel()
-	if ctx.Err() != nil {
+	if stopLoginOnContextDone(w, ctx) {
 		return
 	}
 	found := err == nil
@@ -111,7 +118,7 @@ func (a *API) Login(w http.ResponseWriter, r *http.Request) {
 		hash = user.PasswordHash
 	}
 	match, err := a.checkPassword(ctx, input.Password, hash)
-	if ctx.Err() != nil {
+	if stopLoginOnContextDone(w, ctx) {
 		return
 	}
 	if errors.Is(err, errHashSlotsFull) {
@@ -140,6 +147,14 @@ func (a *API) Login(w http.ResponseWriter, r *http.Request) {
 		TokenType   string `json:"token_type"`
 		ExpiresIn   int64  `json:"expires_in"`
 	}{AccessToken: token, TokenType: "Bearer", ExpiresIn: int64(tokenTTL / time.Second)})
+}
+
+func stopLoginOnContextDone(w http.ResponseWriter, ctx context.Context) bool {
+	err := ctx.Err()
+	if err == context.DeadlineExceeded {
+		writeError(w, http.StatusServiceUnavailable, "request deadline exceeded")
+	}
+	return err != nil
 }
 
 func Me(w http.ResponseWriter, r *http.Request) {
