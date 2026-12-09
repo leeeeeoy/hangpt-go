@@ -22,10 +22,14 @@ type API struct {
 	key            []byte
 	dummyHash      string
 	loginLimit     *ratelimit.Policy
+	hashSlots      chan struct{}
 	verifyPassword func(password, hash string) (bool, error)
 }
 
-func New(queries *db.Queries, secret string, config ratelimit.Config, clock func() time.Time) (*API, error) {
+func New(queries *db.Queries, secret string, config ratelimit.Config, clock func() time.Time, maxConcurrentHashes int) (*API, error) {
+	if maxConcurrentHashes < 1 {
+		return nil, errors.New("password verification concurrency must be positive")
+	}
 	key, err := hex.DecodeString(secret)
 	if err != nil || len(key) != 32 {
 		return nil, errors.New("JWT_SECRET must be a 32-byte key encoded as 64 hex characters")
@@ -43,6 +47,7 @@ func New(queries *db.Queries, secret string, config ratelimit.Config, clock func
 		key:            key,
 		dummyHash:      hash,
 		loginLimit:     policy,
+		hashSlots:      make(chan struct{}, maxConcurrentHashes),
 		verifyPassword: argon2id.ComparePasswordAndHash,
 	}, nil
 }
@@ -77,16 +82,23 @@ func (a *API) Login(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "authentication unavailable")
 		return
 	}
-	recordLoginDecision(r.Context(), decision)
+	loginLog := loginLogFromContext(r.Context())
+	if loginLog != nil {
+		loginLog.RateDecision = decision
+	}
 	if !decision.Allowed {
 		w.Header().Set("Retry-After", strconv.FormatInt(retryAfterSeconds(decision.RetryAfter), 10))
 		writeError(w, http.StatusTooManyRequests, "too many login attempts")
 		return
 	}
 
-	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
-	defer cancel()
-	user, err := a.queries.GetLoginUser(ctx, username)
+	ctx := r.Context()
+	lookupCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	user, err := a.queries.GetLoginUser(lookupCtx, username)
+	cancel()
+	if ctx.Err() != nil {
+		return
+	}
 	found := err == nil
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		log.Printf("login lookup failed: %v", err)
@@ -98,9 +110,19 @@ func (a *API) Login(w http.ResponseWriter, r *http.Request) {
 	if found {
 		hash = user.PasswordHash
 	}
-	match, err := a.verifyPassword(input.Password, hash)
-	if err != nil {
-		log.Printf("password hash verification failed: %v", err)
+	match, err := a.checkPassword(ctx, input.Password, hash)
+	if ctx.Err() != nil {
+		return
+	}
+	if errors.Is(err, errHashSlotsFull) {
+		if loginLog != nil {
+			loginLog.HashOutcome = "saturated"
+		}
+		writeError(w, http.StatusServiceUnavailable, "authentication unavailable")
+		return
+	}
+	if err != nil && loginLog != nil {
+		loginLog.HashOutcome = "error"
 	}
 	if !found || !match || err != nil {
 		writeError(w, http.StatusUnauthorized, "invalid credentials")

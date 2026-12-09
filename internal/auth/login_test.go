@@ -41,7 +41,7 @@ func loginTestConfig() ratelimit.Config {
 
 func newTestAPI(t *testing.T, queries *db.Queries, config ratelimit.Config, clock func() time.Time) *API {
 	t.Helper()
-	api, err := New(queries, strings.Repeat("ab", 32), config, clock)
+	api, err := New(queries, strings.Repeat("ab", 32), config, clock, config.GlobalBurst)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -51,13 +51,13 @@ func newTestAPI(t *testing.T, queries *db.Queries, config ratelimit.Config, cloc
 func TestNewRejectsInvalidLoginPolicy(t *testing.T) {
 	cfg := loginTestConfig()
 	cfg.IPTTL = time.Second
-	api, err := New(nil, strings.Repeat("ab", 32), cfg, time.Now)
+	api, err := New(nil, strings.Repeat("ab", 32), cfg, time.Now, 2)
 	if api != nil || err == nil || !strings.Contains(err.Error(), "IP budget: TTL") {
 		t.Fatalf("invalid login policy returned API=%t, error=%v", api != nil, err)
 	}
 }
 
-func loginRequest(ip, username, password string, result *ratelimit.Decision) *http.Request {
+func loginRequest(ip, username, password string, result *LoginLog) *http.Request {
 	body, _ := json.Marshal(map[string]string{"username": username, "password": password})
 	r := httptest.NewRequest(http.MethodPost, "/auth/login", strings.NewReader(string(body)))
 	r.Header.Set("Content-Type", "application/json; charset=utf-8")
@@ -66,7 +66,7 @@ func loginRequest(ip, username, password string, result *ratelimit.Decision) *ht
 		ctx = requestctx.WithClientIP(ctx, netip.MustParseAddr(ip))
 	}
 	if result != nil {
-		ctx = WithLoginDecision(ctx, result)
+		ctx = WithLoginLog(ctx, result)
 	}
 	return r.WithContext(ctx)
 }
@@ -146,8 +146,9 @@ func TestLoginRatePolicyOverHTTP(t *testing.T) {
 			for i, step := range scenario.steps {
 				now = start.Add(step.at)
 				res := httptest.NewRecorder()
-				var decision ratelimit.Decision
-				api.Login(res, loginRequest(step.ip, step.name, "test-password", &decision))
+				var entry LoginLog
+				api.Login(res, loginRequest(step.ip, step.name, "test-password", &entry))
+				decision := entry.RateDecision
 				status, body := http.StatusUnauthorized, "{\"error\":\"invalid credentials\"}\n"
 				if step.retry != "" {
 					status, body = http.StatusTooManyRequests, "{\"error\":\"too many login attempts\"}\n"

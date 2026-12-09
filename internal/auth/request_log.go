@@ -6,16 +6,20 @@ import (
 	"github.com/hangpt/internal/auth/ratelimit"
 )
 
-type loginDecisionKey struct{}
+type loginLogKey struct{}
 
-// WithLoginDecision lets the outer logger collect the decision for this
-// request. The login handler writes to the destination synchronously.
-func WithLoginDecision(ctx context.Context, dst *ratelimit.Decision) context.Context {
-	return context.WithValue(ctx, loginDecisionKey{}, dst)
+// LoginLog carries a request's login outcomes to its outer logger. Only the
+// login handler writes to it, and the logger reads it after the handler returns.
+type LoginLog struct {
+	RateDecision ratelimit.Decision
+	HashOutcome  string
 }
 
-func recordLoginDecision(ctx context.Context, decision ratelimit.Decision) {
-	if dst, _ := ctx.Value(loginDecisionKey{}).(*ratelimit.Decision); dst != nil {
-		*dst = decision
-	}
+func WithLoginLog(ctx context.Context, dst *LoginLog) context.Context {
+	return context.WithValue(ctx, loginLogKey{}, dst)
+}
+
+func loginLogFromContext(ctx context.Context) *LoginLog {
+	dst, _ := ctx.Value(loginLogKey{}).(*LoginLog)
+	return dst
 }

@@ -26,7 +26,7 @@ function login(start) {
       response.on('error', reject);
       response.on('end', () => {
         const status = response.statusCode;
-        if (status !== 200 && status !== 429) {
+        if (status !== 200 && status !== 429 && status !== 503) {
           reject(new Error('Unexpected login status: ' + status));
           return;
         }
@@ -72,7 +72,7 @@ async function measure(count, intervalMs, maxInFlight) {
 function summarize(phase, { rows, peakInFlight, elapsedMs }, windowMs) {
   const responses = {};
   const latencyMs = {};
-  for (const status of [200, 429]) {
+  for (const status of [200, 429, 503]) {
     const samples = rows.filter(row => row.status === status)
       .map(row => row.latencyMs).sort((a, b) => a - b);
     const percentile = p => samples.length ? Number(samples[Math.ceil(samples.length * p) - 1].toFixed(2)) : null;

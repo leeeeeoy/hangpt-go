@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -76,6 +77,27 @@ func TestRequestLogs(t *testing.T) {
 				t.Fatalf("unexpected log: %s", logs.String())
 			}
 		})
+	}
+}
+
+func TestRequestLogsClientCancellationBeforeResponse(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /auth/login", func(http.ResponseWriter, *http.Request) { cancel() })
+	var logs bytes.Buffer
+	recent := new(recentRequests)
+	handler := logRequests(mux, slog.New(slog.NewJSONHandler(&logs, nil)), recent)(mux)
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequestWithContext(ctx, http.MethodPost, "/auth/login", nil))
+
+	var entry requestEntry
+	if err := json.Unmarshal(logs.Bytes(), &entry); err != nil {
+		t.Fatal(err)
+	}
+	entries := recent.snapshot()
+	if entry.Status != 499 || entry.Path != "/auth/login" || len(entries) != 1 || entries[0].Status != entry.Status || response.Code == 499 {
+		t.Fatalf("canceled request: logged entry %+v, recorded %d entries, HTTP status %d", entry, len(entries), response.Code)
 	}
 }
 

@@ -103,7 +103,8 @@ func TestHTTPRoutesAndRequestLogging(t *testing.T) {
 		AccountBurst: 1, AccountRefillInterval: 5 * time.Second, AccountMaxEntries: 4, AccountTTL: 10 * time.Second,
 		GlobalBurst: 4, GlobalRefillInterval: time.Second, DepletedAccountIPCost: 2,
 	}
-	api, err := auth.New(queries, strings.Repeat("ab", 32), config, func() time.Time { return time.Unix(1000, 0) })
+	now := time.Unix(1000, 0)
+	api, err := auth.New(queries, strings.Repeat("ab", 32), config, func() time.Time { return now }, 2)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -277,9 +278,28 @@ func TestHTTPRoutesAndRequestLogging(t *testing.T) {
 	}
 	expectLog(res, "/admin/requests", 403)
 
+	// An invalid stored hash still returns the generic login error. Only the
+	// fixed outcome goes to the request log.
+	now = now.Add(10 * time.Second)
+	store.hash = "private-hash-log-fixture"
+	logSize = logs.Len()
+	res = send("POST", "/auth/login", loginBody, "", false)
+	var hashFailure struct {
+		ID      string `json:"request_id"`
+		Outcome string `json:"login_hash_outcome"`
+	}
+	if err := json.Unmarshal(logs.Bytes()[logSize:], &hashFailure); err != nil {
+		t.Fatal(err)
+	}
+	if res.Code != 401 || res.Body.String() != "{\"error\":\"invalid credentials\"}\n" ||
+		hashFailure.Outcome != "error" || hashFailure.ID != res.Header().Get("X-Request-ID") {
+		t.Fatalf("stored hash failure: status %d, outcome %q", res.Code, hashFailure.Outcome)
+	}
+
 	if strings.Contains(logs.String(), pass) || strings.Contains(logs.String(), login.Token) ||
 		strings.Contains(logs.String(), "hidden=test") || strings.Contains(logs.String(), "client-value") ||
-		strings.Contains(logs.String(), "path-log-fixture") || strings.Contains(logs.String(), "origin-log-fixture") {
+		strings.Contains(logs.String(), "path-log-fixture") || strings.Contains(logs.String(), "origin-log-fixture") ||
+		strings.Contains(logs.String(), store.hash) {
 		t.Fatal("request data leaked into logs")
 	}
 	verifyRouteLogs(t, logs.Bytes(), wantLogs, weightedID, limitedID, createdID, deletedID)

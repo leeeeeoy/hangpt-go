@@ -75,7 +75,7 @@ func run() error {
 		GlobalBurst:           5,
 		GlobalRefillInterval:  time.Second,
 		DepletedAccountIPCost: 2,
-	}, time.Now)
+	}, time.Now, 2)
 	if err != nil {
 		return fmt.Errorf("initialize authentication: %w", err)
 	}

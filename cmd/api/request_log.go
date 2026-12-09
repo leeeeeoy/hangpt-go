@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/rand"
 	"log/slog"
 	"net/http"
@@ -14,6 +15,9 @@ import (
 )
 
 const recentRequestLimit = 200
+
+// Recorded only in logs when the request is canceled before a response is written.
+const statusClientClosedRequest = 499
 
 type requestEntry struct {
 	Time       time.Time `json:"time"`
@@ -56,9 +60,9 @@ func logRequests(mux *http.ServeMux, logger *slog.Logger, recent *recentRequests
 			started := time.Now()
 			id := rand.Text()
 			ctx := requestctx.WithID(r.Context(), id)
-			var decision ratelimit.Decision
+			var loginLog auth.LoginLog
 			if r.Method == http.MethodPost {
-				ctx = auth.WithLoginDecision(ctx, &decision)
+				ctx = auth.WithLoginLog(ctx, &loginLog)
 			}
 			r = r.WithContext(ctx)
 			w.Header().Set("X-Request-ID", id)
@@ -69,6 +73,9 @@ func logRequests(mux *http.ServeMux, logger *slog.Logger, recent *recentRequests
 			status := response.status
 			if status == 0 {
 				status = http.StatusOK
+				if ctx.Err() == context.Canceled {
+					status = statusClientClosedRequest
+				}
 			}
 			pattern := r.Pattern
 			if pattern == "" && r.RequestURI != "*" {
@@ -94,7 +101,7 @@ func logRequests(mux *http.ServeMux, logger *slog.Logger, recent *recentRequests
 				slog.Int("status", entry.Status),
 				slog.Float64("duration_ms", entry.DurationMS),
 			}
-			if decision.Reasons != 0 {
+			if decision := loginLog.RateDecision; decision.Reasons != 0 {
 				outcome := "limited"
 				if decision.Allowed {
 					outcome = "weighted"
@@ -103,6 +110,9 @@ func logRequests(mux *http.ServeMux, logger *slog.Logger, recent *recentRequests
 					slog.String("login_rate_outcome", outcome),
 					slog.Any("login_rate_reasons", loginRateReasons(decision.Reasons)),
 				)
+			}
+			if loginLog.HashOutcome != "" {
+				attrs = append(attrs, slog.String("login_hash_outcome", loginLog.HashOutcome))
 			}
 			logger.LogAttrs(ctx, slog.LevelInfo, "http request", attrs...)
 		})
