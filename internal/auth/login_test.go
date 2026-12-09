@@ -250,6 +250,32 @@ func TestLoginInputFailuresDoNotSpendBudget(t *testing.T) {
 	}
 }
 
+func TestLoginPolicyErrorStopsAuthentication(t *testing.T) {
+	queries := db.New(testQueries{queryRow: func(context.Context, string, ...any) pgx.Row {
+		t.Fatal("policy error reached the login user query")
+		return nil
+	}})
+	config := loginTestConfig()
+	api := newTestAPI(t, queries, config, time.Now)
+	api.verifyPassword = func(_, _ string) (bool, error) {
+		t.Fatal("policy error reached password verification")
+		return false, nil
+	}
+	// Make the policy reject a username that passes HTTP input validation.
+	policy, err := ratelimit.New(config, time.Now, func(string) (string, bool) { return "", false })
+	if err != nil {
+		t.Fatal(err)
+	}
+	api.loginLimit = policy
+
+	res := httptest.NewRecorder()
+	api.Login(res, loginRequest("192.0.2.1", "alice", "test-password", nil))
+	if res.Code != http.StatusServiceUnavailable || res.Header().Get("Retry-After") != "" ||
+		res.Body.String() != "{\"error\":\"authentication unavailable\"}\n" {
+		t.Fatalf("policy error: status %d, headers %v, body %q", res.Code, res.Header(), res.Body.String())
+	}
+}
+
 func TestLoginUnknownAccountAndWrongPassword(t *testing.T) {
 	q := db.New(testQueries{queryRow: func(_ context.Context, _ string, args ...any) pgx.Row {
 		return testRow(func(dest ...any) error {
