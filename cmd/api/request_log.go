@@ -8,6 +8,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/hangpt/internal/auth"
+	"github.com/hangpt/internal/auth/ratelimit"
 	"github.com/hangpt/internal/requestctx"
 )
 
@@ -54,6 +56,10 @@ func logRequests(mux *http.ServeMux, logger *slog.Logger, recent *recentRequests
 			started := time.Now()
 			id := rand.Text()
 			ctx := requestctx.WithID(r.Context(), id)
+			var decision ratelimit.Decision
+			if r.Method == http.MethodPost {
+				ctx = auth.WithLoginDecision(ctx, &decision)
+			}
 			r = r.WithContext(ctx)
 			w.Header().Set("X-Request-ID", id)
 			response := &requestLogWriter{ResponseWriter: w}
@@ -88,9 +94,38 @@ func logRequests(mux *http.ServeMux, logger *slog.Logger, recent *recentRequests
 				slog.Int("status", entry.Status),
 				slog.Float64("duration_ms", entry.DurationMS),
 			}
+			if decision.Reasons != 0 {
+				outcome := "limited"
+				if decision.Allowed {
+					outcome = "weighted"
+				}
+				attrs = append(attrs,
+					slog.String("login_rate_outcome", outcome),
+					slog.Any("login_rate_reasons", loginRateReasons(decision.Reasons)),
+				)
+			}
 			logger.LogAttrs(ctx, slog.LevelInfo, "http request", attrs...)
 		})
 	}
+}
+
+func loginRateReasons(reasons ratelimit.Reason) []string {
+	var names []string
+	for _, reason := range []struct {
+		flag ratelimit.Reason
+		name string
+	}{
+		{ratelimit.ReasonIP, "ip_budget"},
+		{ratelimit.ReasonGlobal, "global_budget"},
+		{ratelimit.ReasonIPCapacity, "ip_capacity"},
+		{ratelimit.ReasonAccountCapacity, "account_capacity"},
+		{ratelimit.ReasonAccountDepleted, "account_depleted"},
+	} {
+		if reasons&reason.flag != 0 {
+			names = append(names, reason.name)
+		}
+	}
+	return names
 }
 
 func logPath(pattern string) string {

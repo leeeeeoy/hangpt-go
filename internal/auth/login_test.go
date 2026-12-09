@@ -1,0 +1,280 @@
+package auth
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/hangpt/internal/auth/ratelimit"
+	"github.com/hangpt/internal/db"
+	"github.com/hangpt/internal/requestctx"
+	"github.com/jackc/pgx/v5"
+)
+
+type testQueries struct {
+	db.DBTX
+	queryRow func(context.Context, string, ...any) pgx.Row
+}
+
+func (q testQueries) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	return q.queryRow(ctx, sql, args...)
+}
+
+type testRow func(...any) error
+
+func (row testRow) Scan(dest ...any) error { return row(dest...) }
+
+func loginTestConfig() ratelimit.Config {
+	return ratelimit.Config{
+		IPBurst: 3, IPRefillInterval: 2 * time.Second, IPMaxEntries: 4, IPTTL: 6 * time.Second,
+		AccountBurst: 1, AccountRefillInterval: 5 * time.Second, AccountMaxEntries: 4, AccountTTL: 10 * time.Second,
+		GlobalBurst: 4, GlobalRefillInterval: time.Second, DepletedAccountIPCost: 2,
+	}
+}
+
+func newTestAPI(t *testing.T, queries *db.Queries, config ratelimit.Config, clock func() time.Time) *API {
+	t.Helper()
+	api, err := New(queries, strings.Repeat("ab", 32), config, clock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return api
+}
+
+func TestNewRejectsInvalidLoginPolicy(t *testing.T) {
+	cfg := loginTestConfig()
+	cfg.IPTTL = time.Second
+	api, err := New(nil, strings.Repeat("ab", 32), cfg, time.Now)
+	if api != nil || err == nil || !strings.Contains(err.Error(), "IP budget: TTL") {
+		t.Fatalf("invalid login policy returned API=%t, error=%v", api != nil, err)
+	}
+}
+
+func loginRequest(ip, username, password string, result *ratelimit.Decision) *http.Request {
+	body, _ := json.Marshal(map[string]string{"username": username, "password": password})
+	r := httptest.NewRequest(http.MethodPost, "/auth/login", strings.NewReader(string(body)))
+	r.Header.Set("Content-Type", "application/json; charset=utf-8")
+	ctx := r.Context()
+	if ip != "" {
+		ctx = requestctx.WithClientIP(ctx, netip.MustParseAddr(ip))
+	}
+	if result != nil {
+		ctx = WithLoginDecision(ctx, result)
+	}
+	return r.WithContext(ctx)
+}
+
+func TestLoginRatePolicyOverHTTP(t *testing.T) {
+	const a, b, c = "192.0.2.1", "192.0.2.2", "2001:db8::3"
+	const ip, global = ratelimit.ReasonIP, ratelimit.ReasonGlobal
+	const account, ipCap, accountCap = ratelimit.ReasonAccountDepleted, ratelimit.ReasonIPCapacity, ratelimit.ReasonAccountCapacity
+	type attempt struct {
+		at       time.Duration
+		ip, name string
+		retry    string
+		reasons  ratelimit.Reason
+	}
+	for _, scenario := range []struct {
+		name   string
+		config func(*ratelimit.Config)
+		steps  []attempt
+	}{
+		{"same IP across accounts", nil, []attempt{
+			{0, a, "alice", "", 0}, {0, a, "bob", "", 0}, {0, a, "carol", "", 0},
+			{0, a, "dave", "2", ip}, {0, b, "dave", "", 0},
+		}},
+		{"multiple IPs share normalized account", nil, []attempt{
+			{0, a, "alice", "", 0}, {0, b, "ALICE", "", account}, {0, b, "bob", "", 0},
+			{0, b, "carol", "2", ip}, {0, c, "Alice", "", account},
+		}},
+		{"weighted path can recover before account refills", nil, []attempt{
+			{0, a, "alice", "", 0}, {0, a, "alice", "", account},
+			{0, a, "alice", "4", ip | account},
+			{3500 * time.Millisecond, a, "alice", "1", ip | account},
+			{4 * time.Second, a, "alice", "", account},
+		}},
+		{"account recoverable before weighted IP", func(c *ratelimit.Config) {
+			c.AccountRefillInterval = 2500 * time.Millisecond
+		}, []attempt{
+			{0, a, "alice", "", 0}, {0, a, "alice", "", account},
+			{0, a, "alice", "3", ip | account},
+			{500 * time.Millisecond, a, "alice", "2", ip | account},
+			{2499 * time.Millisecond, a, "alice", "1", ip | account},
+			{2500 * time.Millisecond, a, "alice", "", 0},
+		}},
+		{"global and IP rejections do not spend other budgets", func(c *ratelimit.Config) {
+			c.GlobalBurst = 1
+			c.IPBurst = 2
+		}, []attempt{
+			{0, a, "alice", "", 0}, {0, b, "bob", "1", global},
+			{time.Second, b, "alice", "", account},
+			{2 * time.Second, b, "bob", "1", ip},
+			{2 * time.Second, c, "bob", "", 0},
+		}},
+		{"IP capacity protects tracked IP", func(c *ratelimit.Config) { c.IPMaxEntries = 1 }, []attempt{
+			{0, a, "alice", "", 0}, {0, b, "bob", "6", ipCap}, {0, a, "bob", "", 0},
+			{6 * time.Second, b, "carol", "", 0},
+		}},
+		{"account capacity uses weighted path", func(c *ratelimit.Config) { c.AccountMaxEntries = 1 }, []attempt{
+			{0, a, "alice", "", 0}, {0, a, "bob", "", accountCap}, {0, a, "carol", "4", ip | accountCap},
+			{0, c, "bob", "", accountCap}, {10 * time.Second, a, "bob", "", 0},
+		}},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			var lookups, hashes int
+			q := db.New(testQueries{queryRow: func(_ context.Context, _ string, _ ...any) pgx.Row {
+				lookups++
+				return testRow(func(...any) error { return pgx.ErrNoRows })
+			}})
+			start := time.Unix(1000, 0)
+			now := start
+			config := loginTestConfig()
+			if scenario.config != nil {
+				scenario.config(&config)
+			}
+			api := newTestAPI(t, q, config, func() time.Time { return now })
+			api.verifyPassword = func(_, _ string) (bool, error) { hashes++; return false, nil }
+
+			admitted := 0
+			for i, step := range scenario.steps {
+				now = start.Add(step.at)
+				res := httptest.NewRecorder()
+				var decision ratelimit.Decision
+				api.Login(res, loginRequest(step.ip, step.name, "test-password", &decision))
+				status, body := http.StatusUnauthorized, "{\"error\":\"invalid credentials\"}\n"
+				if step.retry != "" {
+					status, body = http.StatusTooManyRequests, "{\"error\":\"too many login attempts\"}\n"
+				} else {
+					admitted++
+				}
+				if res.Code != status || res.Header().Get("Retry-After") != step.retry || res.Body.String() != body ||
+					res.Header().Get("Cache-Control") != "no-store" || res.Header().Get("Content-Type") != "application/json" {
+					t.Fatalf("step %d: status %d, headers %v, body %s", i, res.Code, res.Header(), res.Body.String())
+				}
+				if decision.Allowed != (step.retry == "") || decision.Reasons != step.reasons {
+					t.Fatalf("step %d: decision %+v, want reasons %d", i, decision, step.reasons)
+				}
+				if lookups != admitted || hashes != admitted {
+					t.Fatalf("step %d: lookups %d, hashes %d, admitted %d", i, lookups, hashes, admitted)
+				}
+			}
+		})
+	}
+}
+
+func TestLoginRatePolicyConcurrentHTTPRequests(t *testing.T) {
+	var lookups, hashes, admitted, rejected atomic.Int32
+	q := db.New(testQueries{queryRow: func(_ context.Context, _ string, _ ...any) pgx.Row {
+		lookups.Add(1)
+		return testRow(func(...any) error { return pgx.ErrNoRows })
+	}})
+	api := newTestAPI(t, q, loginTestConfig(), func() time.Time { return time.Unix(1000, 0) })
+	api.verifyPassword = func(_, _ string) (bool, error) { hashes.Add(1); return false, nil }
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for i := range 32 {
+		wg.Go(func() {
+			<-start
+			addr := netip.AddrFrom4([4]byte{192, 0, 2, byte(i + 1)})
+			res := httptest.NewRecorder()
+			api.Login(res, loginRequest(addr.String(), "alice", "test-password", nil))
+			switch res.Code {
+			case http.StatusUnauthorized:
+				admitted.Add(1)
+			case http.StatusTooManyRequests:
+				rejected.Add(1)
+			default:
+				t.Errorf("unexpected HTTP status %d", res.Code)
+			}
+		})
+	}
+	close(start)
+	wg.Wait()
+	if admitted.Load() != 4 || rejected.Load() != 28 || lookups.Load() != 4 || hashes.Load() != 4 {
+		t.Fatalf("admitted=%d rejected=%d lookups=%d hashes=%d", admitted.Load(), rejected.Load(), lookups.Load(), hashes.Load())
+	}
+}
+
+func TestLoginInputFailuresDoNotSpendBudget(t *testing.T) {
+	lookups := 0
+	q := db.New(testQueries{queryRow: func(_ context.Context, _ string, args ...any) pgx.Row {
+		lookups++
+		if args[0] != "alice" {
+			t.Fatalf("login lookup argument = %q", args[0])
+		}
+		return testRow(func(...any) error { return pgx.ErrNoRows })
+	}})
+	cfg := loginTestConfig()
+	cfg.GlobalBurst = 1
+	api := newTestAPI(t, q, cfg, func() time.Time { return time.Unix(1000, 0) })
+	api.verifyPassword = func(_, _ string) (bool, error) { return false, nil }
+
+	for _, tc := range []struct {
+		name, body, contentType, ip string
+		status                      int
+	}{
+		{"wrong content type", "{}", "text/plain", "192.0.2.1", 415},
+		{"unknown field", `{"username":"alice","password":"pass","role":"ADMIN"}`, "application/json", "192.0.2.1", 400},
+		{"extra JSON", "{} {}", "application/json", "192.0.2.1", 400},
+		{"body too large", "{}" + strings.Repeat(" ", 8*1024), "application/json", "192.0.2.1", 400},
+		{"invalid username", `{"username":" alice","password":"pass"}`, "application/json", "192.0.2.1", 401},
+		{"empty password", `{"username":"alice","password":""}`, "application/json", "192.0.2.1", 401},
+		{"password too large", `{"username":"alice","password":"` + strings.Repeat("a", MaxPasswordBytes+1) + `"}`, "application/json", "192.0.2.1", 401},
+		{"missing validated IP", `{"username":"alice","password":"pass"}`, "application/json", "", 503},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, "/auth/login", strings.NewReader(tc.body))
+			req.Header.Set("Content-Type", tc.contentType)
+			if tc.ip != "" {
+				req = req.WithContext(requestctx.WithClientIP(req.Context(), netip.MustParseAddr(tc.ip)))
+			}
+			res := httptest.NewRecorder()
+			api.Login(res, req)
+			if res.Code != tc.status || res.Header().Get("Retry-After") != "" || lookups != 0 {
+				t.Fatalf("status %d, headers %v, lookups %d", res.Code, res.Header(), lookups)
+			}
+		})
+	}
+	// The only token is still available after all the invalid attempts.
+	res := httptest.NewRecorder()
+	api.Login(res, loginRequest("192.0.2.1", "ALICE", "test-password", nil))
+	if res.Code != http.StatusUnauthorized || lookups != 1 {
+		t.Fatalf("valid input was not evaluated: status %d, lookups %d", res.Code, lookups)
+	}
+}
+
+func TestLoginUnknownAccountAndWrongPassword(t *testing.T) {
+	q := db.New(testQueries{queryRow: func(_ context.Context, _ string, args ...any) pgx.Row {
+		return testRow(func(dest ...any) error {
+			if args[0] != "alice" {
+				return pgx.ErrNoRows
+			}
+			*dest[0].(*int64) = 1
+			*dest[1].(*string) = "stored-hash"
+			return nil
+		})
+	}})
+	api := newTestAPI(t, q, loginTestConfig(), time.Now)
+	var verified []string
+	api.verifyPassword = func(_, hash string) (bool, error) {
+		verified = append(verified, hash)
+		return false, nil
+	}
+	for _, username := range []string{"alice", "unknown"} {
+		res := httptest.NewRecorder()
+		api.Login(res, loginRequest("192.0.2.1", username, "wrong-password", nil))
+		if res.Code != http.StatusUnauthorized || res.Body.String() != "{\"error\":\"invalid credentials\"}\n" {
+			t.Fatalf("%s: status %d, body %s", username, res.Code, res.Body.String())
+		}
+	}
+	if len(verified) != 2 || verified[0] != "stored-hash" || verified[1] != api.dummyHash {
+		t.Fatalf("wrong password paths: %d verifications", len(verified))
+	}
+}

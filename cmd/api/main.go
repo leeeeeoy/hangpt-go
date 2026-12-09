@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/hangpt/internal/auth"
+	"github.com/hangpt/internal/auth/ratelimit"
 	"github.com/hangpt/internal/db"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -62,7 +63,19 @@ func run() error {
 			return errors.New("APP_PUBLIC_HOST requires a hostname and a trusted proxy")
 		}
 	}
-	authAPI, err := auth.New(queries, os.Getenv("JWT_SECRET"))
+	authAPI, err := auth.New(queries, os.Getenv("JWT_SECRET"), ratelimit.Config{
+		IPBurst:               5,
+		IPRefillInterval:      2 * time.Second,
+		IPMaxEntries:          256,
+		IPTTL:                 2 * time.Minute,
+		AccountBurst:          5,
+		AccountRefillInterval: 5 * time.Second,
+		AccountMaxEntries:     512,
+		AccountTTL:            5 * time.Minute,
+		GlobalBurst:           5,
+		GlobalRefillInterval:  time.Second,
+		DepletedAccountIPCost: 2,
+	}, time.Now)
 	if err != nil {
 		return fmt.Errorf("initialize authentication: %w", err)
 	}

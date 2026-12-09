@@ -6,36 +6,44 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/alexedwards/argon2id"
+	"github.com/hangpt/internal/auth/ratelimit"
 	"github.com/hangpt/internal/db"
 	"github.com/hangpt/internal/httpx"
+	"github.com/hangpt/internal/requestctx"
 	"github.com/jackc/pgx/v5"
-	"golang.org/x/time/rate"
 )
 
 type API struct {
-	queries    *db.Queries
-	key        []byte
-	dummyHash  string
-	loginLimit *rate.Limiter
+	queries        *db.Queries
+	key            []byte
+	dummyHash      string
+	loginLimit     *ratelimit.Policy
+	verifyPassword func(password, hash string) (bool, error)
 }
 
-func New(queries *db.Queries, secret string) (*API, error) {
+func New(queries *db.Queries, secret string, config ratelimit.Config, clock func() time.Time) (*API, error) {
 	key, err := hex.DecodeString(secret)
 	if err != nil || len(key) != 32 {
 		return nil, errors.New("JWT_SECRET must be a 32-byte key encoded as 64 hex characters")
+	}
+	policy, err := ratelimit.New(config, clock, NormalizeUsername)
+	if err != nil {
+		return nil, err
 	}
 	hash, err := HashPassword("hangpt unused password")
 	if err != nil {
 		return nil, err
 	}
 	return &API{
-		queries:    queries,
-		key:        key,
-		dummyHash:  hash,
-		loginLimit: rate.NewLimiter(1, 5),
+		queries:        queries,
+		key:            key,
+		dummyHash:      hash,
+		loginLimit:     policy,
+		verifyPassword: argon2id.ComparePasswordAndHash,
 	}, nil
 }
 
@@ -53,16 +61,29 @@ func (a *API) Login(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid login request")
 		return
 	}
-	if !a.loginLimit.Allow() {
-		w.Header().Set("Retry-After", "1")
-		writeError(w, http.StatusTooManyRequests, "too many login attempts")
-		return
-	}
 	username, validUsername := NormalizeUsername(input.Username)
 	if !validUsername || input.Password == "" || len(input.Password) > MaxPasswordBytes {
 		writeError(w, http.StatusUnauthorized, "invalid credentials")
 		return
 	}
+	ip, ok := requestctx.ClientIP(r.Context())
+	if !ok {
+		writeError(w, http.StatusServiceUnavailable, "authentication unavailable")
+		return
+	}
+	decision, err := a.loginLimit.TryTake(ip, username)
+	if err != nil {
+		log.Printf("login rate policy failed: %v", err)
+		writeError(w, http.StatusServiceUnavailable, "authentication unavailable")
+		return
+	}
+	recordLoginDecision(r.Context(), decision)
+	if !decision.Allowed {
+		w.Header().Set("Retry-After", strconv.FormatInt(retryAfterSeconds(decision.RetryAfter), 10))
+		writeError(w, http.StatusTooManyRequests, "too many login attempts")
+		return
+	}
+
 	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 	defer cancel()
 	user, err := a.queries.GetLoginUser(ctx, username)
@@ -77,7 +98,7 @@ func (a *API) Login(w http.ResponseWriter, r *http.Request) {
 	if found {
 		hash = user.PasswordHash
 	}
-	match, err := argon2id.ComparePasswordAndHash(input.Password, hash)
+	match, err := a.verifyPassword(input.Password, hash)
 	if err != nil {
 		log.Printf("password hash verification failed: %v", err)
 	}
