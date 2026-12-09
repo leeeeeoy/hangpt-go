@@ -7,6 +7,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/hangpt/internal/requestctx"
 )
 
 const recentRequestLimit = 200
@@ -46,39 +48,49 @@ func (r *recentRequests) snapshot() []requestEntry {
 	return entries
 }
 
-func logRequests(next http.Handler, logger *slog.Logger, recent *recentRequests) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		started := time.Now()
-		id := rand.Text()
-		w.Header().Set("X-Request-ID", id)
-		response := &requestLogWriter{ResponseWriter: w}
-		next.ServeHTTP(response, r)
+func logRequests(mux *http.ServeMux, logger *slog.Logger, recent *recentRequests) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			started := time.Now()
+			id := rand.Text()
+			ctx := requestctx.WithID(r.Context(), id)
+			r = r.WithContext(ctx)
+			w.Header().Set("X-Request-ID", id)
+			response := &requestLogWriter{ResponseWriter: w}
+			next.ServeHTTP(response, r)
 
-		status := response.status
-		if status == 0 {
-			status = http.StatusOK
-		}
-		if r.Pattern == "GET /healthz" && status == http.StatusOK {
-			return
-		}
-		completed := time.Now()
-		entry := requestEntry{
-			Time:       completed.UTC(),
-			ID:         id,
-			Method:     r.Method,
-			Path:       logPath(r.Pattern),
-			Status:     status,
-			DurationMS: float64(completed.Sub(started).Microseconds()) / 1000,
-		}
-		recent.append(entry)
-		logger.InfoContext(r.Context(), "http request",
-			"request_id", entry.ID,
-			"method", entry.Method,
-			"path", entry.Path,
-			"status", entry.Status,
-			"duration_ms", entry.DurationMS,
-		)
-	})
+			completed := time.Now()
+			status := response.status
+			if status == 0 {
+				status = http.StatusOK
+			}
+			pattern := r.Pattern
+			if pattern == "" && r.RequestURI != "*" {
+				// The mux may have received a context copy, or access may have denied the request before routing.
+				_, pattern = mux.Handler(r)
+			}
+			if pattern == "GET /healthz" && status == http.StatusOK {
+				return
+			}
+			entry := requestEntry{
+				Time:       completed.UTC(),
+				ID:         id,
+				Method:     r.Method,
+				Path:       logPath(pattern),
+				Status:     status,
+				DurationMS: float64(completed.Sub(started).Microseconds()) / 1000,
+			}
+			recent.append(entry)
+			attrs := []slog.Attr{
+				slog.String("request_id", entry.ID),
+				slog.String("method", entry.Method),
+				slog.String("path", entry.Path),
+				slog.Int("status", entry.Status),
+				slog.Float64("duration_ms", entry.DurationMS),
+			}
+			logger.LogAttrs(ctx, slog.LevelInfo, "http request", attrs...)
+		})
+	}
 }
 
 func logPath(pattern string) string {

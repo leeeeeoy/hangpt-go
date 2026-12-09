@@ -83,6 +83,19 @@ docker compose --env-file .env.local -f compose.local.yaml logs -f api
 
 요청 로그는 등록된 라우트 경로를 기록하고, 일치하는 라우트가 없으면 `unmatched`로 기록합니다. 쿼리 문자열, 요청 본문, 인증 헤더는 로그에서 제외합니다. 주기적으로 실행되는 정상 `/healthz` 요청은 생략하고 실패 응답은 기록합니다.
 
+## HTTP 요청 처리 순서
+
+```text
+요청 로그 → HTTPS·클라이언트 IP·CIDR 검사 → ServeMux
+  공개   → 웹·정적 파일 / Health Check / 로그인
+  인증   → JWT 검증·현재 사용자 조회 → /users/me
+  관리자 → JWT 검증·현재 사용자 조회 → ADMIN 확인 → 관리자 API
+```
+
+`/healthz`는 클라이언트 IP 검증과 CIDR 검사 없이 DB 쿼리를 수행합니다. 신뢰된 프록시에 대한 HTTPS 리다이렉트와 HSTS는 그 앞에서 처리합니다. 다른 요청은 직접 연결 주소와 신뢰된 프록시 헤더를 검사해 정규화된 IP를 결정합니다. 이 IP는 CIDR 조회, 로그인 제한, 관리 화면의 연결 IP 표시 및 자기 차단 방지에 공통으로 사용합니다.
+
+`internal/requestctx`의 `ID`와 `ClientIP`, `auth.UserFromContext`로 요청 정보를 조회합니다. HTTP 인증은 DB 조회에만 별도 제한 시간을 적용하고, 다음 핸들러에는 원래 요청의 취소 신호와 Deadline을 전달합니다. 관리자 API를 추가할 때는 `adminAPI.register`의 목록에 등록합니다. 이 함수가 목록의 각 핸들러에 인증·인가를 적용합니다. 모든 경로를 하나의 `ServeMux`에 메서드와 함께 등록해 기존 `404`·`405`와 `PathValue` 처리를 유지합니다. 로거가 받은 요청에 `Pattern`이 없으면 같은 mux에서 로그용 패턴을 조회합니다.
+
 ## 최초 관리자와 인증 API
 
 관리자는 컨테이너 안의 CLI로 생성합니다. 암호는 표준 입력으로 전달하고 `.admin-password`는 로컬에서만 보관합니다. 같은 아이디가 있으면 CLI는 작업을 중단합니다. 이미 비밀번호 파일을 생성했다면 첫 줄을 건너뜁니다.

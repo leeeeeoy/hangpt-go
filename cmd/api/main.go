@@ -64,30 +64,13 @@ func run() error {
 	}
 	authAPI, err := auth.New(queries, os.Getenv("JWT_SECRET"))
 	if err != nil {
-		return err
+		return fmt.Errorf("initialize authentication: %w", err)
 	}
-	mux := http.NewServeMux()
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
-	recent := new(recentRequests)
-	authAPI.Register(mux)
-	admin := adminAPI{queries: queries, recent: recent, logger: logger, trustedProxy: trustedProxy}
-	admin.register(mux, authAPI)
-	registerWeb(mux)
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
-		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
-		defer cancel()
-
-		if _, err := queries.CheckConnection(ctx); err != nil {
-			http.Error(w, "database unavailable", http.StatusServiceUnavailable)
-			return
-		}
-		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		_, _ = w.Write([]byte("ok\n"))
-	})
 
 	server := &http.Server{
 		Addr:              net.JoinHostPort(cmp.Or(os.Getenv("APP_HOST"), "127.0.0.1"), appPort),
-		Handler:           logRequests(enforceAccess(mux, queries, trustedProxy, publicHost), logger, recent),
+		Handler:           newHTTPHandler(queries, authAPI, trustedProxy, publicHost, logger),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       5 * time.Second,
 		WriteTimeout:      10 * time.Second,

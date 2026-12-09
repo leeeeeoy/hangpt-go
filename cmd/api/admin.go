@@ -2,11 +2,8 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"io"
 	"log/slog"
-	"mime"
 	"net/http"
 	"net/netip"
 	"strconv"
@@ -15,14 +12,15 @@ import (
 
 	"github.com/hangpt/internal/auth"
 	"github.com/hangpt/internal/db"
+	"github.com/hangpt/internal/httpx"
+	"github.com/hangpt/internal/requestctx"
 	"github.com/jackc/pgx/v5"
 )
 
 type adminAPI struct {
-	queries      *db.Queries
-	recent       *recentRequests
-	logger       *slog.Logger
-	trustedProxy netip.Addr
+	queries *db.Queries
+	recent  *recentRequests
+	logger  *slog.Logger
 }
 
 type accessRule struct {
@@ -31,19 +29,26 @@ type accessRule struct {
 }
 
 func (a adminAPI) register(mux *http.ServeMux, authAPI *auth.API) {
-	mux.HandleFunc("GET /admin/requests", authAPI.RequireAdmin(a.listRequests))
-	mux.HandleFunc("GET /admin/access-rules", authAPI.RequireAdmin(a.listRules))
-	mux.HandleFunc("POST /admin/access-rules", authAPI.RequireAdmin(a.createRule))
-	mux.HandleFunc("DELETE /admin/access-rules/{id}", authAPI.RequireAdmin(a.deleteRule))
+	for _, route := range []struct {
+		pattern string
+		handler http.HandlerFunc
+	}{
+		{"GET /admin/requests", a.listRequests},
+		{"GET /admin/access-rules", a.listRules},
+		{"POST /admin/access-rules", a.createRule},
+		{"DELETE /admin/access-rules/{id}", a.deleteRule},
+	} {
+		mux.Handle(route.pattern, authAPI.Authenticate(auth.RequireAdmin(route.handler)))
+	}
 }
 
-func (a adminAPI) listRequests(w http.ResponseWriter, _ *http.Request, _ int64) {
-	writeAdminJSON(w, http.StatusOK, a.recent.snapshot())
+func (a adminAPI) listRequests(w http.ResponseWriter, _ *http.Request) {
+	httpx.WriteJSON(w, http.StatusOK, a.recent.snapshot())
 }
 
-func (a adminAPI) listRules(w http.ResponseWriter, r *http.Request, _ int64) {
-	peer, err := requestClientIP(r, a.trustedProxy)
-	if err != nil {
+func (a adminAPI) listRules(w http.ResponseWriter, r *http.Request) {
+	ip, ok := requestctx.ClientIP(r.Context())
+	if !ok {
 		http.Error(w, "access policy unavailable", http.StatusServiceUnavailable)
 		return
 	}
@@ -58,24 +63,26 @@ func (a adminAPI) listRules(w http.ResponseWriter, r *http.Request, _ int64) {
 	for _, row := range rows {
 		rules = append(rules, accessRule{ID: row.ID, CIDR: row.Cidr})
 	}
-	writeAdminJSON(w, http.StatusOK, struct {
+	httpx.WriteJSON(w, http.StatusOK, struct {
 		ClientIP string       `json:"client_ip"`
 		Rules    []accessRule `json:"rules"`
-	}{ClientIP: peer.String(), Rules: rules})
+	}{ClientIP: ip.String(), Rules: rules})
 }
 
-func (a adminAPI) createRule(w http.ResponseWriter, r *http.Request, actorID int64) {
-	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
-	if err != nil || mediaType != "application/json" {
-		http.Error(w, "application/json required", http.StatusUnsupportedMediaType)
+func (a adminAPI) createRule(w http.ResponseWriter, r *http.Request) {
+	actor, ok := auth.UserFromContext(r.Context())
+	if !ok {
+		http.Error(w, "authentication required", http.StatusUnauthorized)
 		return
 	}
 	var input struct {
 		CIDR string `json:"cidr"`
 	}
-	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&input); err != nil || decoder.Decode(new(any)) != io.EOF {
+	switch httpx.DecodeJSON(w, r, 1024, &input) {
+	case http.StatusUnsupportedMediaType:
+		http.Error(w, "application/json required", http.StatusUnsupportedMediaType)
+		return
+	case http.StatusBadRequest:
 		http.Error(w, "invalid access rule", http.StatusBadRequest)
 		return
 	}
@@ -84,12 +91,12 @@ func (a adminAPI) createRule(w http.ResponseWriter, r *http.Request, actorID int
 		http.Error(w, "valid IPv4 or IPv6 CIDR required", http.StatusBadRequest)
 		return
 	}
-	peer, err := requestClientIP(r, a.trustedProxy)
-	if err != nil {
+	ip, ok := requestctx.ClientIP(r.Context())
+	if !ok {
 		http.Error(w, "access policy unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	if network.Contains(peer) {
+	if network.Contains(ip) {
 		http.Error(w, "rule would block your connection", http.StatusUnprocessableEntity)
 		return
 	}
@@ -105,11 +112,16 @@ func (a adminAPI) createRule(w http.ResponseWriter, r *http.Request, actorID int
 		http.Error(w, "access rules unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	a.logger.InfoContext(r.Context(), "access rule created", "actor_id", actorID, "rule_id", row.ID, "request_id", w.Header().Get("X-Request-ID"))
-	writeAdminJSON(w, http.StatusCreated, accessRule{ID: row.ID, CIDR: row.Cidr})
+	a.logger.InfoContext(r.Context(), "access rule created", "actor_id", actor.ID, "rule_id", row.ID, "request_id", requestctx.ID(r.Context()))
+	httpx.WriteJSON(w, http.StatusCreated, accessRule{ID: row.ID, CIDR: row.Cidr})
 }
 
-func (a adminAPI) deleteRule(w http.ResponseWriter, r *http.Request, actorID int64) {
+func (a adminAPI) deleteRule(w http.ResponseWriter, r *http.Request) {
+	actor, ok := auth.UserFromContext(r.Context())
+	if !ok {
+		http.Error(w, "authentication required", http.StatusUnauthorized)
+		return
+	}
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil || id < 1 {
 		http.Error(w, "invalid access rule ID", http.StatusBadRequest)
@@ -126,12 +138,6 @@ func (a adminAPI) deleteRule(w http.ResponseWriter, r *http.Request, actorID int
 		http.Error(w, "access rules unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	a.logger.InfoContext(r.Context(), "access rule deleted", "actor_id", actorID, "rule_id", deletedID, "request_id", w.Header().Get("X-Request-ID"))
+	a.logger.InfoContext(r.Context(), "access rule deleted", "actor_id", actor.ID, "rule_id", deletedID, "request_id", requestctx.ID(r.Context()))
 	w.WriteHeader(http.StatusNoContent)
-}
-
-func writeAdminJSON(w http.ResponseWriter, status int, value any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(value)
 }

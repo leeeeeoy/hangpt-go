@@ -42,7 +42,7 @@ func TestRequestLogs(t *testing.T) {
 	} {
 		t.Run(tc.target, func(t *testing.T) {
 			var logs bytes.Buffer
-			handler := logRequests(mux, slog.New(slog.NewJSONHandler(&logs, nil)), new(recentRequests))
+			handler := logRequests(mux, slog.New(slog.NewJSONHandler(&logs, nil)), new(recentRequests))(mux)
 			req := httptest.NewRequest(tc.method, tc.target, strings.NewReader("secret-marker"))
 			req.Header.Set("Authorization", "Bearer secret-marker")
 			req.Header.Set("X-Request-ID", "client-id")

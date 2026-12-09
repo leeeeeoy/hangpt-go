@@ -32,7 +32,7 @@ func TestHTTPSAtTrustedProxy(t *testing.T) {
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	})
-	handler := enforceAccess(mux, nil, netip.MustParseAddr("172.31.245.2"), "public.example.com")
+	handler := enforceAccess(nil, netip.MustParseAddr("172.31.245.2"), "public.example.com")(mux)
 	for _, tc := range []struct {
 		name, remote, protocol string
 		status                 int
@@ -63,10 +63,13 @@ func TestRequestClientIPTrustsOnlyConfiguredProxy(t *testing.T) {
 		headers                []string
 	}{
 		{"untrusted peer", "172.31.245.3:443", "172.31.245.3", []string{"192.0.2.5"}},
+		{"invalid peer", "invalid", "", []string{"192.0.2.5"}},
 		{"trusted IPv6", "172.31.245.2:443", "2001:db8::2", []string{"2001:db8::2"}},
+		{"trusted mapped IPv4", "[::ffff:172.31.245.2]:443", "192.0.2.5", []string{"::ffff:192.0.2.5"}},
 		{"trusted without header", "172.31.245.2:443", "", nil},
 		{"trusted repeated header", "172.31.245.2:443", "", []string{"192.0.2.5", "192.0.2.6"}},
 		{"trusted invalid header", "172.31.245.2:443", "", []string{"192.0.2.5, 192.0.2.6"}},
+		{"trusted zoned IPv6", "172.31.245.2:443", "", []string{"fe80::1%eth0"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := httptest.NewRequest("GET", "/", nil)
@@ -74,7 +77,8 @@ func TestRequestClientIPTrustsOnlyConfiguredProxy(t *testing.T) {
 			for _, value := range tc.headers {
 				r.Header.Add("CF-Connecting-IP", value)
 			}
-			ip, err := requestClientIP(r, trustedProxy)
+			peer, _ := directPeer(r)
+			ip, err := requestClientIP(r, peer, trustedProxy)
 			if tc.expected == "" {
 				if err == nil {
 					t.Fatal("accepted invalid proxy headers")
