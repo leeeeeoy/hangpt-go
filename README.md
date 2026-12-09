@@ -244,6 +244,68 @@ Linux ARM64 Go 1.27.4 컨테이너에서 Argon2id 검증만 5회 벤치마크한
 go test -run '^$' -bench '^BenchmarkArgon2idVerification$' -benchmem -benchtime=1s -count=5 ./internal/auth
 ```
 
+#### Phase 2 실험 A · 해시 검증만 실행
+
+2026-12-09에 Apple M2 Pro의 Docker Desktop Linux ARM64, Go 1.27.4, 컨테이너에 보이는 논리 CPU 12개에서 측정했습니다. 동시성별로 실제 비밀번호 검증 40건을 3회 반복했습니다. 표는 회차별 값의 중앙값이며 CPU 100%는 논리 코어 1개를 계속 사용한 정도입니다.
+
+| 설정·관측 최대 동시 해시 | 검증/초 | 해시 p50 / p95 | CPU ms/op / 사용률 | 힙 피크 / 종료 MiB | GC 횟수 / 40건 |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 40.67 | 23.55 / 25.06ms | 25.42 / 103.4% | 38.39 / 19.40 | 40 |
+| 2 | 81.20 | 24.57 / 25.60ms | 24.99 / 202.7% | 76.41 / 38.41 | 21 |
+| 4 | 155.30 | 25.66 / 26.65ms | 25.67 / 398.3% | 171.40 / 76.44 | 12 |
+| 5 | 190.90 | 26.00 / 27.09ms | 25.99 / 496.0% | 190.40 / 114.40 | 9 |
+
+연산당 누적 할당량은 모든 조건에서 약 19.00MiB였습니다. `B/op`는 연산당 누적 할당량을 뜻합니다. `HeapAlloc`에 해당하는 `heap/objects`는 살아 있거나 아직 해제되지 않은 힙 객체의 바이트 수이며, 여기서는 2ms마다 표본을 읽었습니다. RSS는 힙 외에 스택과 코드 등을 포함해 프로세스가 물리 메모리에 올린 페이지입니다. 컨테이너 `memory.current`와 `memory.peak`는 cgroup에 귀속되는 메모리의 현재값과 누적 최고값입니다. 이번 실험에서 RSS는 별도로 측정하지 않았습니다.
+
+macOS 또는 Linux에서 직접 실행할 수 있습니다. 위 결과를 재현할 때는 Go 모듈 캐시를 준비하고, Docker에 마운트할 디렉터리에는 소스만 복사합니다.
+
+```sh
+go test -run '^$' -bench '^BenchmarkArgon2idConcurrency$' -benchmem -benchtime=40x -count=3 ./internal/auth
+
+argon_src=$(mktemp -d)
+tar -cf - go.mod go.sum internal | tar -xf - -C "$argon_src"
+docker run --rm --network none -w /src \
+  -v "$argon_src:/src:ro" -v "$(go env GOMODCACHE):/go/pkg/mod:ro" golang:1.27.4-trixie \
+  go test -run '^$' -bench '^BenchmarkArgon2idConcurrency$' -benchmem -benchtime=40x -count=3 ./internal/auth
+```
+
+#### Phase 2 실험 B · 실제 HTTP와 PostgreSQL
+
+같은 Docker 환경에서 조건마다 새 API·PostgreSQL 컨테이너와 임시 사용자로 동시 로그인 8건을 보냈습니다. Phase 1 작업 트리의 복사본을 기준으로, 버킷 설정은 네 조건에 동일하게 적용하고 조건별로 3회씩 실행했습니다. 임시 계측의 로그와 메모리 표본 읽기도 슬롯을 점유하지만, 해시 시간은 검증 함수만 측정했습니다. 표의 응답 수와 검증 수는 매 회차가 같았고, 메모리는 3회 중앙값입니다.
+
+| 한도 | 전송 | `200` / `401` / `429` / `503` | 해시 시작 / 완료 / 최대 동시 | 유휴 / 해시 종료 시점 최대 표본 / 누적 피크 / 종료 500ms 후 (MiB) |
+| --- | ---: | ---: | ---: | ---: |
+| Phase 1 | 8 | 5 / 0 / 3 / 0 | 5 / 5 / 5 | 33.75 / 128.27 / 134.98 / 134.82 |
+| 1 | 8 | 1 / 0 / 3 / 4 | 1 / 1 / 1 | 33.72 / 51.73 / 58.41 / 58.41 |
+| 2 | 8 | 2 / 0 / 3 / 3 | 2 / 2 / 2 | 34.01 / 52.70 / 59.13 / 59.13 |
+| 4 | 8 | 4 / 0 / 3 / 1 | 4 / 4 / 4 | 34.20 / 110.05 / 116.47 / 116.47 |
+
+| 한도 | `200` p50 / p95 | `429` p50 / p95 | `503` p50 / p95 | 해시 p50 / p95 |
+| --- | ---: | ---: | ---: | ---: |
+| Phase 1 | 38.25 / 39.06ms | 9.74 / 9.86ms | — | 28.90 / 31.23ms |
+| 1 | 34.27 / 34.27ms | 8.45 / 9.43ms | 9.45 / 9.77ms | 27.31 / 27.31ms |
+| 2 | 31.79 / 33.43ms | 9.02 / 9.21ms | 8.98 / 9.30ms | 25.83 / 26.50ms |
+| 4 | 35.25 / 35.58ms | 8.52 / 8.82ms | 9.64 / 9.64ms | 26.92 / 28.39ms |
+
+표의 지연은 회차별 p50·p95의 중앙값입니다. 올바른 비밀번호로만 보낸 실험이어서 `401` 표본은 없습니다. 회차당 성공 표본이 최대 5건이므로 p95는 사실상 관측 최댓값입니다. 한도 2에서 컨테이너 피크는 58.71~74.56MiB였고, Phase 1은 132.94~135.08MiB였습니다. 한도 2는 해시를 3건 적게 수행했고 해시당 할당량은 실험 A에서 거의 같았습니다. 따라서 메모리 감소분에는 작업을 실행하지 않은 효과가 포함됩니다.
+
+해시만 실행하면 동시성을 늘릴수록 처리량이 늘고 개별 지연과 힙 피크도 증가했습니다. 슬롯이 둘일 때 1개 조건보다 동일한 버스트에서 한 건을 더 처리했고, 4개 조건보다 포화 응답은 두 건 많았지만 메모리 피크 범위가 낮았습니다. 이 결과로 2개를 로컬 초기값으로 유지합니다. 실제 운영 트래픽에서의 적정값은 별도 관찰이 필요합니다.
+
+아래 명령은 Phase 1 회귀 테스트 커밋에서 비교용 소스를 가져옵니다. 스크립트는 로컬 Docker 소켓을 사용하며, 각 실행마다 새 임시 Compose 프로젝트로 루프백 `18417`, PostgreSQL `15477`을 사용합니다. 측정 후 만든 컨테이너와 볼륨을 정리합니다.
+
+```sh
+phase1_ref=$(git log -1 --format=%H --grep='^test(http): strengthen middleware and login policy coverage$')
+test -n "$phase1_ref"
+phase1_dir=$(mktemp -d)
+git archive "$phase1_ref" | tar -xf - -C "$phase1_dir"
+for repetition in 1 2 3; do
+  node scripts/argon2id-http-experiment.mjs "$phase1_dir" phase1
+  for limit in 1 2 4; do
+    node scripts/argon2id-http-experiment.mjs . "$limit"
+  done
+done
+```
+
 ### 로그인 제한 정책 코어
 
 정책 코어와 테스트는 `internal/auth/ratelimit`에 있습니다. 호출자는 `ratelimit.New`에 설정, 시계 함수, 사용자 이름 정규화·검증 함수를 전달합니다. 인증에서 사용할 함수는 `auth.NormalizeUsername`입니다. 정책의 재시도 시간은 `time.Duration`이며 HTTP 헤더용 초 단위 변환은 `auth`의 HTTP 계층이 담당합니다.
