@@ -1,7 +1,9 @@
 {
   "[go]": {
     "editor.defaultFormatter": "golang.go",
-    "editor.formatOnSave": true
+    "editor.formatOnSave": true,
+    "editor.tabSize": 4,
+    "editor.rulers": [120]
   },
   "go.lintTool": "golangci-lint-v2",
   "go.lintOnSave": "package",

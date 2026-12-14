@@ -65,9 +65,19 @@ golangci-lint fmt --diff
 
 `gofmt`로 Go 구문을 정리하고 `goimports`는 외부 라이브러리와 `github.com/hangpt` 모듈의 import를 별도 그룹으로 정리합니다. 표준 `// Code generated … DO NOT EDIT.` 표식이 있는 파일은 린터 진단과 GolangCI-Lint 포맷 대상에서 제외합니다. 테스트는 검사 대상입니다.
 
-`golangci-lint fmt`는 포맷을 파일에 적용하고, `golangci-lint run --fix ./...`는 지원되는 린터 수정까지 적용합니다. 자동 수정 전후에 `git diff`로 바뀐 내용을 검토합니다. 보안 규칙은 `golangci-lint run --enable-only=gosec ./...`로 별도로 실행해 경고의 맥락을 확인합니다. CI는 고정 버전으로 스키마와 전체 린터를 검사하며 Go 테스트, Race Detector, 모듈 검증, `go vet`도 실행합니다.
+`golines`는 탭을 4칸으로 계산해 120자를 목표로 긴 Go 코드를 줄바꿈합니다. 주석과 구조체 태그의 자동 줄바꿈은 끄고, 긴 문자열 등은 그대로 둘 수 있습니다. `wsl_v5`는 에러 검사 앞의 불필요한 빈 줄과 블록 시작·끝의 빈 줄을 검사합니다. 처리 단계 사이의 빈 줄은 코드 흐름에 맞춰 둡니다.
 
-VS Code에서는 공식 Go 확장(`golang.go`)을 설치하고 저장소 루트를 엽니다. 프로젝트 설정은 `golangci-lint-v2` 도구 항목과 저장 시 포맷에 모두 `bin/golangci-lint`를 연결합니다. 수동 설치 바이너리의 이름은 `golangci-lint`이며, 확장의 `Go: Install/Update Tools`가 설치하는 `golangci-lint-v2`는 v1과 공존하기 위한 이름입니다. 이 프로젝트에서는 위에서 설치한 고정 버전 하나를 사용합니다. 저장 시 현재 패키지에서 `--fast-only`에 해당하는 규칙만 실행하고, CLI와 CI는 `.golangci.yml`의 전체 규칙을 실행합니다. gopls의 진단과 편집 기능은 계속 사용할 수 있습니다.
+```sh
+./bin/golangci-lint fmt
+./bin/golangci-lint run --enable-only=wsl_v5 --fix ./...
+git diff
+```
+
+첫 명령은 포맷을 파일에 적용합니다. 두 번째 명령은 포맷에 더해 선택한 여백 린터의 자동 수정을 적용합니다. 수정 전후에 diff를 검토합니다. 보안 규칙은 `golangci-lint run --enable-only=gosec ./...`로 별도로 실행해 경고의 맥락을 확인합니다. CI는 고정 버전으로 스키마와 전체 린터를 검사하며 Go 테스트, Race Detector, 모듈 검증, `go vet`도 실행합니다.
+
+VS Code에서는 공식 Go 확장(`golang.go`)을 설치하고 저장소 루트를 엽니다. 프로젝트 설정은 `golangci-lint-v2` 도구 항목과 저장 시 포맷에 모두 `bin/golangci-lint`를 연결합니다. 수동 설치 바이너리의 이름은 `golangci-lint`이며, 확장의 `Go: Install/Update Tools`가 설치하는 `golangci-lint-v2`는 v1과 공존하기 위한 이름입니다. 이 프로젝트에서는 위에서 설치한 고정 버전 하나를 사용합니다.
+
+저장 시 `golangci-lint fmt --stdin`이 소스의 줄바꿈을 바꿉니다. 120열 눈금과 Word Wrap은 화면 표시 기능입니다. 패키지 단위 저장 검사는 `--fast-only`를 사용하며 v2.16.0의 `wsl_v5`는 CLI와 CI의 전체 검사에서 실행됩니다. 여백 린터의 자동 수정은 위의 명령으로 별도 실행합니다. gopls의 진단과 편집 기능은 계속 사용할 수 있습니다.
 
 ## 운영 서버
 

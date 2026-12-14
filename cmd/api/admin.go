@@ -113,7 +113,13 @@ func (a adminAPI) createRule(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "access rules unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	a.logger.InfoContext(r.Context(), "access rule created", "actor_id", actor.ID, "rule_id", row.ID, "request_id", requestctx.ID(r.Context()))
+	a.logger.InfoContext(
+		r.Context(),
+		"access rule created",
+		"actor_id", actor.ID,
+		"rule_id", row.ID,
+		"request_id", requestctx.ID(r.Context()),
+	)
 	httpx.WriteJSON(w, http.StatusCreated, accessRule{ID: row.ID, CIDR: row.Cidr})
 }
 
@@ -139,6 +145,12 @@ func (a adminAPI) deleteRule(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "access rules unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	a.logger.InfoContext(r.Context(), "access rule deleted", "actor_id", actor.ID, "rule_id", deletedID, "request_id", requestctx.ID(r.Context()))
+	a.logger.InfoContext(
+		r.Context(),
+		"access rule deleted",
+		"actor_id", actor.ID,
+		"rule_id", deletedID,
+		"request_id", requestctx.ID(r.Context()),
+	)
 	w.WriteHeader(http.StatusNoContent)
 }

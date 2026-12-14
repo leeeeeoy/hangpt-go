@@ -25,5 +25,6 @@ func DecodeJSON(w http.ResponseWriter, r *http.Request, maxBytes int64, dst any)
 func WriteJSON(w http.ResponseWriter, status int, data any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(data) //nolint:errcheck // Callers pass JSON-encodable data, and the response status is already committed.
+	//nolint:errcheck // Callers pass JSON-encodable data, and the response status is already committed.
+	_ = json.NewEncoder(w).Encode(data)
 }

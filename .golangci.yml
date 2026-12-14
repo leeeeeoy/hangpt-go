@@ -11,6 +11,7 @@ linters:
     - nolintlint
     - revive
     - sloglint
+    - wsl_v5
   settings:
     errcheck:
       check-blank: true
@@ -24,6 +25,12 @@ linters:
         - name: error-return
         - name: error-strings
         - name: redefines-builtin-id
+    wsl_v5:
+      default: none
+      enable:
+        - err
+        - leading-whitespace
+        - trailing-whitespace
   exclusions:
     generated: strict
     warn-unused: true
@@ -32,9 +39,15 @@ formatters:
   enable:
     - gofmt
     - goimports
+    - golines
   settings:
     goimports:
       local-prefixes:
         - github.com/hangpt
+    golines:
+      max-len: 120
+      tab-len: 4
+      shorten-comments: false
+      reformat-tags: false
   exclusions:
     generated: strict

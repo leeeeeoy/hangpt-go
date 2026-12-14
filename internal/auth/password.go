@@ -31,12 +31,14 @@ func (a *API) checkPassword(ctx context.Context, password, hash string) (bool, e
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
+
 	select {
 	case a.hashSlots <- struct{}{}:
 		defer func() { <-a.hashSlots }()
 	default:
 		return false, errHashSlotsFull
 	}
+
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}

@@ -39,6 +39,7 @@ func newBucketTable[K comparable](config trackedBucketConfig) (bucketTable[K], e
 	if config.ttl < full.maxBalance {
 		return bucketTable[K]{}, errors.New("TTL must be at least the time to refill an empty bucket")
 	}
+
 	return bucketTable[K]{
 		entries:    make(map[K]*list.Element),
 		full:       full,
@@ -84,6 +85,7 @@ func (t *bucketTable[K]) commit(key K, bucket tokenBucket, debitAt time.Time) {
 		t.expiry.MoveToBack(element)
 		return
 	}
+
 	entry := &bucketEntry[K]{key: key, bucket: bucket, expiresAt: expiresAt}
 	t.entries[key] = t.expiry.PushBack(entry)
 }

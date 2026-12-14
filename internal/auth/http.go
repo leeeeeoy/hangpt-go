@@ -27,18 +27,27 @@ type API struct {
 	verifyPassword func(password, hash string) (bool, error)
 }
 
-func New(queries *db.Queries, secret string, config ratelimit.Config, clock func() time.Time, maxConcurrentHashes int) (*API, error) {
+func New(
+	queries *db.Queries,
+	secret string,
+	config ratelimit.Config,
+	clock func() time.Time,
+	maxConcurrentHashes int,
+) (*API, error) {
 	if maxConcurrentHashes < 1 {
 		return nil, errors.New("password verification concurrency must be positive")
 	}
+
 	key, err := hex.DecodeString(secret)
 	if err != nil || len(key) != 32 {
 		return nil, errors.New("JWT_SECRET must be a 32-byte key encoded as 64 hex characters")
 	}
+
 	policy, err := ratelimit.New(config, clock, NormalizeUsername)
 	if err != nil {
 		return nil, err
 	}
+
 	hash, err := HashPassword("hangpt unused password")
 	if err != nil {
 		return nil, err
@@ -67,11 +76,13 @@ func (a *API) Login(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid login request")
 		return
 	}
+
 	username, validUsername := NormalizeUsername(input.Username)
 	if !validUsername || input.Password == "" || len(input.Password) > MaxPasswordBytes {
 		writeError(w, http.StatusUnauthorized, "invalid credentials")
 		return
 	}
+
 	ctx := r.Context()
 	ip, ok := requestctx.ClientIP(ctx)
 	if !ok {
@@ -81,6 +92,7 @@ func (a *API) Login(w http.ResponseWriter, r *http.Request) {
 	if stopLoginOnContextDone(ctx, w) {
 		return
 	}
+
 	decision, err := a.loginLimit.TryTake(ip, username)
 	// If cancellation arrived during evaluation, keep any debit already committed.
 	if stopLoginOnContextDone(ctx, w) {
@@ -91,6 +103,7 @@ func (a *API) Login(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "authentication unavailable")
 		return
 	}
+
 	loginLog := loginLogFromContext(ctx)
 	if loginLog != nil {
 		loginLog.RateDecision = decision
@@ -113,11 +126,13 @@ func (a *API) Login(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "authentication unavailable")
 		return
 	}
+
 	// Unknown users take the same password verification path as known users.
 	hash := a.dummyHash
 	if found {
 		hash = user.PasswordHash
 	}
+
 	match, err := a.checkPassword(ctx, input.Password, hash)
 	if stopLoginOnContextDone(ctx, w) {
 		return

@@ -35,6 +35,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
+
 	defer pool.Close()
 	queries := db.New(pool)
 
@@ -49,6 +50,7 @@ func run() error {
 	if appPort == "" {
 		return errors.New("APP_PORT must be set")
 	}
+
 	var trustedProxy netip.Addr
 	if value := os.Getenv("TRUSTED_PROXY_IP"); value != "" {
 		trustedProxy, err = netip.ParseAddr(value)
@@ -57,6 +59,7 @@ func run() error {
 		}
 		trustedProxy = trustedProxy.Unmap()
 	}
+
 	publicHost := os.Getenv("APP_PUBLIC_HOST")
 	if publicHost != "" {
 		origin, err := url.Parse("https://" + publicHost)
@@ -64,22 +67,30 @@ func run() error {
 			return errors.New("APP_PUBLIC_HOST requires a hostname and a trusted proxy")
 		}
 	}
-	authAPI, err := auth.New(queries, os.Getenv("JWT_SECRET"), ratelimit.Config{
-		IPBurst:               5,
-		IPRefillInterval:      2 * time.Second,
-		IPMaxEntries:          256,
-		IPTTL:                 2 * time.Minute,
-		AccountBurst:          5,
-		AccountRefillInterval: 5 * time.Second,
-		AccountMaxEntries:     512,
-		AccountTTL:            5 * time.Minute,
-		GlobalBurst:           5,
-		GlobalRefillInterval:  time.Second,
-		DepletedAccountIPCost: 2,
-	}, time.Now, 2)
+
+	authAPI, err := auth.New(
+		queries,
+		os.Getenv("JWT_SECRET"),
+		ratelimit.Config{
+			IPBurst:               5,
+			IPRefillInterval:      2 * time.Second,
+			IPMaxEntries:          256,
+			IPTTL:                 2 * time.Minute,
+			AccountBurst:          5,
+			AccountRefillInterval: 5 * time.Second,
+			AccountMaxEntries:     512,
+			AccountTTL:            5 * time.Minute,
+			GlobalBurst:           5,
+			GlobalRefillInterval:  time.Second,
+			DepletedAccountIPCost: 2,
+		},
+		time.Now,
+		2,
+	)
 	if err != nil {
 		return fmt.Errorf("initialize authentication: %w", err)
 	}
+
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 
 	server := &http.Server{
@@ -121,7 +132,9 @@ func openDB() (*pgxpool.Pool, error) {
 func createAdmin(queries *db.Queries, username string, input io.Reader) error {
 	username, valid := auth.NormalizeUsername(username)
 	if !valid {
-		return errors.New("username must be 3–64 ASCII letters, digits, dots, underscores or hyphens and start with a letter or digit")
+		return errors.New(
+			"username must be 3–64 ASCII letters, digits, dots, underscores or hyphens and start with a letter or digit",
+		)
 	}
 
 	password, err := io.ReadAll(io.LimitReader(input, auth.MaxPasswordBytes+3))

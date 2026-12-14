@@ -111,7 +111,12 @@ func TestLoginRatePolicyValidatesConfiguration(t *testing.T) {
 		{"weighted cost exceeds IP capacity", policyConfigForTest(standard, standard, global, math.MaxInt)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if policy, err := New(tc.config, func() time.Time { return time.Unix(100, 0) }, keepAccountKey); err == nil || policy != nil {
+			if policy, err := New(
+				tc.config,
+				func() time.Time { return time.Unix(100, 0) },
+				keepAccountKey,
+			); err == nil ||
+				policy != nil {
 				t.Fatal("accepted invalid policy configuration")
 			}
 		})
@@ -223,12 +228,29 @@ func newTestLoginRatePolicy(t *testing.T, start time.Time, config Config) *login
 	return fixture
 }
 
-func assertLoginTake(t *testing.T, policy *loginPolicyFixture, now time.Time, ip netip.Addr, username string, wantAllowed bool, wantWait time.Duration) {
+func assertLoginTake(
+	t *testing.T,
+	policy *loginPolicyFixture,
+	now time.Time,
+	ip netip.Addr,
+	username string,
+	wantAllowed bool,
+	wantWait time.Duration,
+) {
 	t.Helper()
 	policy.now = now
 	got, err := policy.TryTake(ip, username)
 	if got.Allowed != wantAllowed || got.RetryAfter != wantWait || err != nil {
-		t.Fatalf("%s at %s from %s: got (%+v, %v), want allowed=%v retry=%s", username, now, ip, got, err, wantAllowed, wantWait)
+		t.Fatalf(
+			"%s at %s from %s: got (%+v, %v), want allowed=%v retry=%s",
+			username,
+			now,
+			ip,
+			got,
+			err,
+			wantAllowed,
+			wantWait,
+		)
 	}
 }
 
@@ -238,9 +260,16 @@ func keepAccountKey(key string) (string, bool) {
 
 func policyConfigForTest(ip, account trackedBucketConfig, global bucketConfig, weightedCost int) Config {
 	return Config{
-		IPBurst: ip.burst, IPRefillInterval: ip.refillInterval, IPMaxEntries: ip.maxEntries, IPTTL: ip.ttl,
-		AccountBurst: account.burst, AccountRefillInterval: account.refillInterval, AccountMaxEntries: account.maxEntries, AccountTTL: account.ttl,
-		GlobalBurst: global.burst, GlobalRefillInterval: global.refillInterval,
+		IPBurst:               ip.burst,
+		IPRefillInterval:      ip.refillInterval,
+		IPMaxEntries:          ip.maxEntries,
+		IPTTL:                 ip.ttl,
+		AccountBurst:          account.burst,
+		AccountRefillInterval: account.refillInterval,
+		AccountMaxEntries:     account.maxEntries,
+		AccountTTL:            account.ttl,
+		GlobalBurst:           global.burst,
+		GlobalRefillInterval:  global.refillInterval,
 		DepletedAccountIPCost: weightedCost,
 	}
 }

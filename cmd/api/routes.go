@@ -11,7 +11,13 @@ import (
 	"github.com/hangpt/internal/db"
 )
 
-func newHTTPHandler(queries *db.Queries, authAPI *auth.API, trustedProxy netip.Addr, publicHost string, logger *slog.Logger) http.Handler {
+func newHTTPHandler(
+	queries *db.Queries,
+	authAPI *auth.API,
+	trustedProxy netip.Addr,
+	publicHost string,
+	logger *slog.Logger,
+) http.Handler {
 	mux := http.NewServeMux()
 	recent := new(recentRequests)
 
@@ -25,7 +31,8 @@ func newHTTPHandler(queries *db.Queries, authAPI *auth.API, trustedProxy netip.A
 			return
 		}
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		_, _ = w.Write([]byte("ok\n")) //nolint:errcheck // A failed write cannot be recovered by sending another probe response.
+		//nolint:errcheck // A failed write cannot be recovered by sending another probe response.
+		_, _ = w.Write([]byte("ok\n"))
 	})
 	mux.HandleFunc("POST /auth/login", authAPI.Login)
 

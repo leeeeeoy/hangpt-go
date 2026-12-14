@@ -25,7 +25,15 @@ func TestTokenBucketRefillsAtBoundary(t *testing.T) {
 	} {
 		allowed, wait, err := bucket.tryTake(start.Add(step.after), 1)
 		if allowed != step.allow || wait != step.wait || err != nil {
-			t.Fatalf("after %s: got (%v, %s, %v), want (%v, %s, nil)", step.after, allowed, wait, err, step.allow, step.wait)
+			t.Fatalf(
+				"after %s: got (%v, %s, %v), want (%v, %s, nil)",
+				step.after,
+				allowed,
+				wait,
+				err,
+				step.allow,
+				step.wait,
+			)
 		}
 	}
 }
@@ -68,7 +76,8 @@ func TestTokenBucketRejectsInvalidCostWithoutChangingState(t *testing.T) {
 			t.Errorf("accepted invalid cost %d: allowed=%v, wait=%s, err=%v", cost, allowed, wait, err)
 		}
 	}
-	if allowed, wait, err := bucket.tryTake(start.Add(500*time.Millisecond), 2); allowed || wait != 500*time.Millisecond || err != nil {
+	if allowed, wait, err := bucket.tryTake(start.Add(500*time.Millisecond), 2); allowed ||
+		wait != 500*time.Millisecond || err != nil {
 		t.Fatalf("valid request after invalid costs: allowed=%v, wait=%s, err=%v", allowed, wait, err)
 	}
 
@@ -128,10 +137,26 @@ func TestTokenBucketDurationLimits(t *testing.T) {
 	assertTokenTake(t, &bucket, start.Add(maxDuration).Add(time.Hour), 1, true, 0)
 }
 
-func assertTokenTake(t *testing.T, bucket *tokenBucket, now time.Time, cost int, wantAllowed bool, wantWait time.Duration) {
+func assertTokenTake(
+	t *testing.T,
+	bucket *tokenBucket,
+	now time.Time,
+	cost int,
+	wantAllowed bool,
+	wantWait time.Duration,
+) {
 	t.Helper()
 	allowed, wait, err := bucket.tryTake(now, cost)
 	if allowed != wantAllowed || wait != wantWait || err != nil {
-		t.Fatalf("cost %d at %s: got (%v, %s, %v), want (%v, %s, nil)", cost, now, allowed, wait, err, wantAllowed, wantWait)
+		t.Fatalf(
+			"cost %d at %s: got (%v, %s, %v), want (%v, %s, nil)",
+			cost,
+			now,
+			allowed,
+			wait,
+			err,
+			wantAllowed,
+			wantWait,
+		)
 	}
 }

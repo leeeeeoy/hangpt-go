@@ -56,7 +56,13 @@ func assertTableInvariant[K comparable](t *testing.T, table *bucketTable[K], wan
 			t.Fatalf("list node is not indexed by key %v", entry.key)
 		}
 		if previous != nil && entry.expiresAt.Before(previous.expiresAt) {
-			t.Fatalf("expiry for key %v (%s) precedes %v (%s)", entry.key, entry.expiresAt, previous.key, previous.expiresAt)
+			t.Fatalf(
+				"expiry for key %v (%s) precedes %v (%s)",
+				entry.key,
+				entry.expiresAt,
+				previous.key,
+				previous.expiresAt,
+			)
 		}
 		previous = entry
 	}

@@ -23,6 +23,7 @@ func newTokenBucket(burst int, refillInterval time.Duration, now time.Time) (tok
 	if time.Duration(burst) > maxDuration/refillInterval {
 		return tokenBucket{}, errors.New("token bucket capacity overflows time.Duration")
 	}
+
 	capacity := time.Duration(burst) * refillInterval
 	return tokenBucket{
 		refillInterval: refillInterval,
@@ -40,11 +41,13 @@ func (b *tokenBucket) tryTake(now time.Time, cost int) (allowed bool, retryAfter
 	if cost <= 0 || time.Duration(cost) > b.maxBalance/b.refillInterval {
 		return false, 0, errors.New("token cost must be positive and no greater than burst capacity")
 	}
+
 	required := time.Duration(cost) * b.refillInterval
 	if elapsed := now.Sub(b.lastRefill); elapsed > 0 {
 		b.balance += min(elapsed, b.maxBalance-b.balance)
 		b.lastRefill = now
 	}
+
 	if b.balance < required {
 		retryAfter = required - b.balance
 		if rollback := b.lastRefill.Sub(now); rollback > 0 {
@@ -52,6 +55,7 @@ func (b *tokenBucket) tryTake(now time.Time, cost int) (allowed bool, retryAfter
 		}
 		return false, retryAfter, nil
 	}
+
 	b.balance -= required
 	return true, 0, nil
 }

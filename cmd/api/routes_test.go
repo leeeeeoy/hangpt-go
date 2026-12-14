@@ -110,7 +110,13 @@ func TestHTTPRoutesAndRequestLogging(t *testing.T) {
 		t.Fatal(err)
 	}
 	var logs bytes.Buffer
-	handler := newHTTPHandler(queries, api, netip.MustParseAddr(proxy), "public.example.com", slog.New(slog.NewJSONHandler(&logs, nil)))
+	handler := newHTTPHandler(
+		queries,
+		api,
+		netip.MustParseAddr(proxy),
+		"public.example.com",
+		slog.New(slog.NewJSONHandler(&logs, nil)),
+	)
 	wantLogs := make(map[string]requestEntry)
 	expectLog := func(res *httptest.ResponseRecorder, path string, status int) {
 		wantLogs[res.Header().Get("X-Request-ID")] = requestEntry{Path: path, Status: status}
@@ -168,7 +174,12 @@ func TestHTTPRoutesAndRequestLogging(t *testing.T) {
 		expectLog(res, tc.logPath, tc.status)
 	}
 
-	redirect := httptest.NewRequestWithContext(t.Context(), http.MethodDelete, "http://origin-log-fixture.example/admin/access-rules/9?hidden=test", nil)
+	redirect := httptest.NewRequestWithContext(
+		t.Context(),
+		http.MethodDelete,
+		"http://origin-log-fixture.example/admin/access-rules/9?hidden=test",
+		nil,
+	)
 	redirect.RemoteAddr = proxy + ":12345"
 	redirect.Header.Set("X-Forwarded-Proto", "http")
 	res := httptest.NewRecorder()
@@ -176,14 +187,21 @@ func TestHTTPRoutesAndRequestLogging(t *testing.T) {
 	handler.ServeHTTP(res, redirect)
 	if res.Code != http.StatusPermanentRedirect || store.checks != checksBeforeRedirect ||
 		res.Header().Get("Location") != "https://public.example.com/admin/access-rules/9?hidden=test" {
-		t.Fatalf("HTTPS redirect: status %d, location %q, CIDR queries %d", res.Code, res.Header().Get("Location"), store.checks-checksBeforeRedirect)
+		t.Fatalf(
+			"HTTPS redirect: status %d, location %q, CIDR queries %d",
+			res.Code,
+			res.Header().Get("Location"),
+			store.checks-checksBeforeRedirect,
+		)
 	}
 	expectLog(res, "/admin/access-rules/{id}", http.StatusPermanentRedirect)
 
 	logSize, accessChecks := logs.Len(), store.checks
 	res = send("GET", "/healthz", "", "", true)
-	if res.Code != 200 || res.Body.String() != "ok\n" || res.Header().Get("Strict-Transport-Security") != "max-age=86400" ||
-		logs.Len() != logSize || store.checks != accessChecks {
+	if res.Code != 200 || res.Body.String() != "ok\n" ||
+		res.Header().Get("Strict-Transport-Security") != "max-age=86400" ||
+		logs.Len() != logSize ||
+		store.checks != accessChecks {
 		t.Fatalf("healthy probe: status %d, headers %v, body %q", res.Code, res.Header(), res.Body.String())
 	}
 	store.healthErr = errors.New("fixture")
@@ -224,15 +242,26 @@ func TestHTTPRoutesAndRequestLogging(t *testing.T) {
 	}
 	if err := json.Unmarshal(res.Body.Bytes(), &login); err != nil || res.Code != 200 || login.Token == "" ||
 		login.Type != "Bearer" || login.TTL != 900 || store.ip != ip {
-		t.Fatalf("valid login: status %d, decoded token present %t, client IP %s", res.Code, login.Token != "", store.ip)
+		t.Fatalf(
+			"valid login: status %d, decoded token present %t, client IP %s",
+			res.Code,
+			login.Token != "",
+			store.ip,
+		)
 	}
 	expectLog(res, "/auth/login", 200)
 	weightedID := send("POST", "/auth/login", loginBody, "", false, "203.0.113.50").Header().Get("X-Request-ID")
 	res = send("POST", "/auth/login?hidden=test", loginBody, "", true, ip)
 	limitedID := res.Header().Get("X-Request-ID")
-	if res.Code != 429 || res.Header().Get("Retry-After") != "4" || res.Body.String() != "{\"error\":\"too many login attempts\"}\n" ||
+	if res.Code != 429 || res.Header().Get("Retry-After") != "4" ||
+		res.Body.String() != "{\"error\":\"too many login attempts\"}\n" ||
 		store.logins != 2 {
-		t.Fatalf("same client across trust paths: status %d, headers %v, login lookups %d", res.Code, res.Header(), store.logins)
+		t.Fatalf(
+			"same client across trust paths: status %d, headers %v, login lookups %d",
+			res.Code,
+			res.Header(),
+			store.logins,
+		)
 	}
 
 	res = send("GET", "/users/me", "", login.Token, false)
@@ -251,7 +280,15 @@ func TestHTTPRoutesAndRequestLogging(t *testing.T) {
 		res.Body.String() != "{\"client_ip\":\"2001:db8::7\",\"rules\":[]}\n" || store.ip != "2001:db8::7" {
 		t.Fatalf("list access rules: status %d, body %s, IP %s", res.Code, res.Body.String(), store.ip)
 	}
-	if res := send("POST", "/admin/access-rules", `{"cidr":"198.51.100.0/24"}`, login.Token, true, "::ffff:"+ip); res.Code != 422 || store.created != "" {
+	if res := send(
+		"POST",
+		"/admin/access-rules",
+		`{"cidr":"198.51.100.0/24"}`,
+		login.Token,
+		true,
+		"::ffff:"+ip,
+	); res.Code != 422 ||
+		store.created != "" {
 		t.Fatalf("self block: status %d, created %q", res.Code, store.created)
 	}
 	res = send("POST", "/admin/access-rules", `{"cidr":"203.0.113.9/24"}`, login.Token, false)
@@ -270,7 +307,12 @@ func TestHTTPRoutesAndRequestLogging(t *testing.T) {
 	var recent []requestEntry
 	if err := json.Unmarshal(res.Body.Bytes(), &recent); err != nil || res.Code != 200 || len(recent) == 0 ||
 		recent[0].Path != "/admin/access-rules/{id}" || recent[0].ID != deletedID || store.profiles != 7 {
-		t.Fatalf("recent request contract: status %d, entries %d, profile lookups %d", res.Code, len(recent), store.profiles)
+		t.Fatalf(
+			"recent request contract: status %d, entries %d, profile lookups %d",
+			res.Code,
+			len(recent),
+			store.profiles,
+		)
 	}
 	store.role = "USER"
 	res = send("GET", "/admin/requests", "", login.Token, false)
@@ -306,7 +348,12 @@ func TestHTTPRoutesAndRequestLogging(t *testing.T) {
 	verifyRouteLogs(t, logs.Bytes(), wantLogs, weightedID, limitedID, createdID, deletedID)
 }
 
-func verifyRouteLogs(t *testing.T, logs []byte, wantLogs map[string]requestEntry, weightedID, limitedID, createdID, deletedID string) {
+func verifyRouteLogs(
+	t *testing.T,
+	logs []byte,
+	wantLogs map[string]requestEntry,
+	weightedID, limitedID, createdID, deletedID string,
+) {
 	t.Helper()
 	found := make(map[string]bool)
 	for _, line := range bytes.Split(bytes.TrimSpace(logs), []byte{'\n'}) {
@@ -325,7 +372,14 @@ func verifyRouteLogs(t *testing.T, logs []byte, wantLogs map[string]requestEntry
 		}
 		if want, ok := wantLogs[entry.ID]; ok && entry.Message == "http request" {
 			if entry.Path != want.Path || entry.Status != want.Status {
-				t.Errorf("request %s: logged %s (%d), want %s (%d)", entry.ID, entry.Path, entry.Status, want.Path, want.Status)
+				t.Errorf(
+					"request %s: logged %s (%d), want %s (%d)",
+					entry.ID,
+					entry.Path,
+					entry.Status,
+					want.Path,
+					want.Status,
+				)
 			}
 			delete(wantLogs, entry.ID)
 		}

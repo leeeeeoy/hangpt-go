@@ -120,9 +120,16 @@ func TestHashConcurrencySharesSlotsAndWaitsForCanceledHash(t *testing.T) {
 	for _, attempt := range attempts {
 		res := awaitHashTest(t, attempt.res)
 		if res.Code != http.StatusServiceUnavailable || res.Header().Get("Retry-After") != "" ||
-			res.Header().Get("Cache-Control") != "no-store" || res.Body.String() != "{\"error\":\"authentication unavailable\"}\n" ||
+			res.Header().Get("Cache-Control") != "no-store" ||
+			res.Body.String() != "{\"error\":\"authentication unavailable\"}\n" ||
 			attempt.log.HashOutcome != "saturated" || !attempt.log.RateDecision.Allowed {
-			t.Errorf("overflow: status %d, headers %v, body %q, log %+v", res.Code, res.Header(), res.Body.String(), attempt.log)
+			t.Errorf(
+				"overflow: status %d, headers %v, body %q, log %+v",
+				res.Code,
+				res.Header(),
+				res.Body.String(),
+				attempt.log,
+			)
 		}
 	}
 	if calls.Load() != 2 || active.Load() != 2 {
@@ -133,10 +140,15 @@ func TestHashConcurrencySharesSlotsAndWaitsForCanceledHash(t *testing.T) {
 	if res := awaitHashTest(t, first); res.Body.Len() != 0 || res.Header().Get("Content-Type") != "" {
 		t.Fatal("canceled login wrote a response after hashing")
 	}
-	if res := awaitHashTest(t, second); res.Code != http.StatusUnauthorized || res.Body.String() != "{\"error\":\"invalid credentials\"}\n" {
+	if res := awaitHashTest(t, second); res.Code != http.StatusUnauthorized ||
+		res.Body.String() != "{\"error\":\"invalid credentials\"}\n" {
 		t.Fatalf("dummy verification returned status %d", res.Code)
 	}
-	if res := awaitHashTest(t, startLogin(api, loginRequest(ip, "alice", "good", nil))); res.Code != http.StatusOK || calls.Load() != 3 {
+	if res := awaitHashTest(
+		t,
+		startLogin(api, loginRequest(ip, "alice", "good", nil)),
+	); res.Code != http.StatusOK ||
+		calls.Load() != 3 {
 		t.Fatalf("slot was not reusable: status %d, calls %d", res.Code, calls.Load())
 	}
 }
@@ -177,7 +189,11 @@ func TestHashConcurrencyDoesNotRefundRateTokens(t *testing.T) {
 	if res := awaitHashTest(t, first); res.Code != 200 {
 		t.Fatalf("holder status = %d", res.Code)
 	}
-	if res := awaitHashTest(t, startLogin(api, loginRequest(ip, "bob", "after-release", nil))); res.Code != 429 || calls.Load() != 1 {
+	if res := awaitHashTest(
+		t,
+		startLogin(api, loginRequest(ip, "bob", "after-release", nil)),
+	); res.Code != 429 ||
+		calls.Load() != 1 {
 		t.Fatalf("releasing the hash slot changed the rate budget: status %d, hash calls %d", res.Code, calls.Load())
 	}
 }
@@ -206,7 +222,13 @@ func TestHashConcurrencyReleasesSlotAfterMismatchOrError(t *testing.T) {
 		res := awaitHashTest(t, startLogin(api, loginRequest("192.0.2.1", "alice", tc.password, entry)))
 		if res.Code != tc.status || entry.HashOutcome != tc.outcome || len(api.hashSlots) != 0 ||
 			strings.Contains(res.Body.String(), "private fixture error detail") {
-			t.Fatalf("%s: status %d, outcome %q, occupied slots %d", tc.password, res.Code, entry.HashOutcome, len(api.hashSlots))
+			t.Fatalf(
+				"%s: status %d, outcome %q, occupied slots %d",
+				tc.password,
+				res.Code,
+				entry.HashOutcome,
+				len(api.hashSlots),
+			)
 		}
 	}
 }
@@ -233,7 +255,8 @@ func TestHashConcurrencyChecksCancellationBeforeAndAfterAcquiring(t *testing.T) 
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, err := api.checkPassword(ctx, "fixture", "fixture"); !errors.Is(err, context.Canceled) || len(api.hashSlots) != 0 {
+	if _, err := api.checkPassword(ctx, "fixture", "fixture"); !errors.Is(err, context.Canceled) ||
+		len(api.hashSlots) != 0 {
 		t.Fatalf("pre-canceled request: error %v, occupied slots %d", err, len(api.hashSlots))
 	}
 	r := loginRequest("192.0.2.1", "alice", "pre-canceled", nil)
@@ -250,7 +273,12 @@ func TestHashConcurrencyChecksCancellationBeforeAndAfterAcquiring(t *testing.T) 
 	secondCheck := &cancelAfterSlot{Context: ctx, cancel: cancel}
 	if _, err := api.checkPassword(secondCheck, "fixture", "fixture"); !errors.Is(err, context.Canceled) ||
 		secondCheck.checks != 2 || len(api.hashSlots) != 0 {
-		t.Fatalf("canceled at acquisition: error %v, checks %d, occupied slots %d", err, secondCheck.checks, len(api.hashSlots))
+		t.Fatalf(
+			"canceled at acquisition: error %v, checks %d, occupied slots %d",
+			err,
+			secondCheck.checks,
+			len(api.hashSlots),
+		)
 	}
 }
 

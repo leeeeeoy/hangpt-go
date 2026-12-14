@@ -79,7 +79,9 @@ func TestRequestLogs(t *testing.T) {
 			if err := json.Unmarshal(logs.Bytes(), &entry); err != nil {
 				t.Fatal(err)
 			}
-			if entry.ID != id || entry.Method != tc.method || entry.Path != tc.path || entry.Status != tc.status || entry.DurationMS == nil || *entry.DurationMS < 0 {
+			if entry.ID != id || entry.Method != tc.method || entry.Path != tc.path || entry.Status != tc.status ||
+				entry.DurationMS == nil ||
+				*entry.DurationMS < 0 {
 				t.Fatalf("unexpected log: %s", logs.String())
 			}
 		})
@@ -132,8 +134,11 @@ func TestRequestLogContextOutcome(t *testing.T) {
 				t.Fatal(err)
 			}
 			entries := recent.snapshot()
-			if response.Code != tc.httpStatus || entry.Status != tc.logStatus || entry.ContextError != tc.logContextError ||
-				entry.Path != "/auth/login" || len(entries) != 1 || entries[0].Status != tc.logStatus {
+			if response.Code != tc.httpStatus || entry.Status != tc.logStatus ||
+				entry.ContextError != tc.logContextError ||
+				entry.Path != "/auth/login" ||
+				len(entries) != 1 ||
+				entries[0].Status != tc.logStatus {
 				t.Fatalf("HTTP %d, log %+v, recent %+v", response.Code, entry, entries)
 			}
 			if tc.written == 0 && errors.Is(tc.ctxError, context.DeadlineExceeded) &&

@@ -48,7 +48,13 @@ func enforceAccess(queries *db.Queries, trustedProxy netip.Addr, publicHost stri
 				case "https":
 					w.Header().Set("Strict-Transport-Security", "max-age=86400")
 				case "http":
-					target := url.URL{Scheme: "https", Host: publicHost, Path: r.URL.Path, RawPath: r.URL.RawPath, RawQuery: r.URL.RawQuery}
+					target := url.URL{
+						Scheme:   "https",
+						Host:     publicHost,
+						Path:     r.URL.Path,
+						RawPath:  r.URL.RawPath,
+						RawQuery: r.URL.RawQuery,
+					}
 					http.Redirect(w, r, target.String(), http.StatusPermanentRedirect)
 					return
 				default:
@@ -56,16 +62,19 @@ func enforceAccess(queries *db.Queries, trustedProxy netip.Addr, publicHost stri
 					return
 				}
 			}
+
 			// Keep the local readiness probe available to check the database itself.
 			if r.URL.Path == "/healthz" {
 				next.ServeHTTP(w, r)
 				return
 			}
+
 			ip, err := requestClientIP(r, peer, trustedProxy)
 			if err != nil {
 				writeAccessError(w, http.StatusServiceUnavailable, "access policy unavailable")
 				return
 			}
+
 			ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 			blocked, err := queries.IsAddressBlocked(ctx, ip.String())
 			cancel()

@@ -78,21 +78,25 @@ func New(config Config, clock func() time.Time, normalizeAccount func(string) (s
 	if clock == nil {
 		return nil, errors.New("login policy requires a clock")
 	}
+
 	if normalizeAccount == nil {
 		return nil, errors.New("login policy requires an account normalizer")
 	}
+
 	ip, err := newBucketTable[netip.Addr](trackedBucketConfig{
 		bucketConfig{config.IPBurst, config.IPRefillInterval}, config.IPMaxEntries, config.IPTTL,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("IP budget: %w", err)
 	}
+
 	account, err := newBucketTable[string](trackedBucketConfig{
 		bucketConfig{config.AccountBurst, config.AccountRefillInterval}, config.AccountMaxEntries, config.AccountTTL,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("account budget: %w", err)
 	}
+
 	global, err := newTokenBucket(config.GlobalBurst, config.GlobalRefillInterval, time.Time{})
 	if err != nil {
 		return nil, fmt.Errorf("global budget: %w", err)
@@ -142,6 +146,7 @@ func (p *Policy) TryTake(ip netip.Addr, username string) (Decision, error) {
 	if !globalAllowed {
 		reasons |= ReasonGlobal
 	}
+
 	ipBucket, ipCapacityWait := p.byIP.candidate(now, ip)
 	if ipCapacityWait > 0 {
 		return Decision{
@@ -163,6 +168,7 @@ func (p *Policy) TryTake(ip netip.Addr, username string) (Decision, error) {
 			reasons |= ReasonAccountDepleted
 		}
 	}
+
 	ipCost := 1
 	if !accountAllowed {
 		ipCost = p.depletedAccountIPCost
@@ -175,6 +181,7 @@ func (p *Policy) TryTake(ip netip.Addr, username string) (Decision, error) {
 	if !ipAllowed {
 		reasons |= ReasonIP
 	}
+
 	if !ipAllowed || !globalAllowed {
 		wait := max(ipWait, globalWait)
 		if !accountAllowed {

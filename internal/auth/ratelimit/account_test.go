@@ -24,7 +24,9 @@ func TestPolicyUsesAuthUsernameContract(t *testing.T) {
 
 	ip := netip.MustParseAddr("192.0.2.1")
 	for _, name := range []string{"", "ab", "-alice", "alice smith", " alice", "alice/", "汉字名", strings.Repeat("a", 65)} {
-		if decision, err := policy.TryTake(ip, name); err == nil || decision.Allowed || decision.RetryAfter != 0 || decision.Reasons != 0 {
+		if decision, err := policy.TryTake(ip, name); err == nil || decision.Allowed ||
+			decision.RetryAfter != 0 ||
+			decision.Reasons != 0 {
 			t.Errorf("invalid name %q: got %+v, %v", name, decision, err)
 		}
 	}

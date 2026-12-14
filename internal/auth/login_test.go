@@ -59,7 +59,8 @@ func TestNewRejectsInvalidLoginPolicy(t *testing.T) {
 }
 
 func loginRequest(ip, username, password string, result *LoginLog) *http.Request {
-	body, _ := json.Marshal(map[string]string{"username": username, "password": password}) //nolint:errcheck // A map containing only strings is always encodable.
+	//nolint:errcheck // A map containing only strings is always encodable.
+	body, _ := json.Marshal(map[string]string{"username": username, "password": password})
 	ctx := context.Background()
 	if ip != "" {
 		ctx = requestctx.WithClientIP(ctx, netip.MustParseAddr(ip))
@@ -157,7 +158,8 @@ func TestLoginRatePolicyOverHTTP(t *testing.T) {
 					admitted++
 				}
 				if res.Code != status || res.Header().Get("Retry-After") != step.retry || res.Body.String() != body ||
-					res.Header().Get("Cache-Control") != "no-store" || res.Header().Get("Content-Type") != "application/json" {
+					res.Header().Get("Cache-Control") != "no-store" ||
+					res.Header().Get("Content-Type") != "application/json" {
 					t.Fatalf("step %d: status %d, headers %v, body %s", i, res.Code, res.Header(), res.Body.String())
 				}
 				if decision.Allowed != (step.retry == "") || decision.Reasons != step.reasons {
@@ -200,7 +202,13 @@ func TestLoginRatePolicyConcurrentHTTPRequests(t *testing.T) {
 	close(start)
 	wg.Wait()
 	if admitted.Load() != 4 || rejected.Load() != 28 || lookups.Load() != 4 || hashes.Load() != 4 {
-		t.Fatalf("admitted=%d rejected=%d lookups=%d hashes=%d", admitted.Load(), rejected.Load(), lookups.Load(), hashes.Load())
+		t.Fatalf(
+			"admitted=%d rejected=%d lookups=%d hashes=%d",
+			admitted.Load(),
+			rejected.Load(),
+			lookups.Load(),
+			hashes.Load(),
+		)
 	}
 }
 
@@ -232,7 +240,12 @@ func TestLoginInputFailuresDoNotSpendBudget(t *testing.T) {
 		{"missing validated IP", `{"username":"alice","password":"pass"}`, "application/json", "", 503},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/auth/login", strings.NewReader(tc.body))
+			req := httptest.NewRequestWithContext(
+				t.Context(),
+				http.MethodPost,
+				"/auth/login",
+				strings.NewReader(tc.body),
+			)
 			req.Header.Set("Content-Type", tc.contentType)
 			if tc.ip != "" {
 				req = req.WithContext(requestctx.WithClientIP(req.Context(), netip.MustParseAddr(tc.ip)))
@@ -278,8 +291,15 @@ func TestLoginCanceledBeforePolicyKeepsBudget(t *testing.T) {
 	entry := new(LoginLog)
 	res = httptest.NewRecorder()
 	api.Login(res, loginRequest("192.0.2.1", "alice", "test-password", entry))
-	if res.Code != http.StatusUnauthorized || lookups != 1 || hashes != 1 || !entry.RateDecision.Allowed || entry.RateDecision.Reasons != 0 {
-		t.Fatalf("next login: status %d, %d lookups, %d hashes, decision %+v", res.Code, lookups, hashes, entry.RateDecision)
+	if res.Code != http.StatusUnauthorized || lookups != 1 || hashes != 1 || !entry.RateDecision.Allowed ||
+		entry.RateDecision.Reasons != 0 {
+		t.Fatalf(
+			"next login: status %d, %d lookups, %d hashes, decision %+v",
+			res.Code,
+			lookups,
+			hashes,
+			entry.RateDecision,
+		)
 	}
 }
 
@@ -339,15 +359,26 @@ func TestLoginDeadlineResponses(t *testing.T) {
 	defer cancel()
 	res := httptest.NewRecorder()
 	api.Login(res, req.WithContext(expired))
-	if res.Code != http.StatusServiceUnavailable || res.Body.String() != "{\"error\":\"request deadline exceeded\"}\n" ||
-		res.Header().Get("Cache-Control") != "no-store" || lookupCalls != 0 {
-		t.Errorf("request deadline: status %d, calls %d, headers %v, body %q", res.Code, lookupCalls, res.Header(), res.Body.String())
+	if res.Code != http.StatusServiceUnavailable ||
+		res.Body.String() != "{\"error\":\"request deadline exceeded\"}\n" ||
+		res.Header().Get("Cache-Control") != "no-store" ||
+		lookupCalls != 0 {
+		t.Errorf(
+			"request deadline: status %d, calls %d, headers %v, body %q",
+			res.Code,
+			lookupCalls,
+			res.Header(),
+			res.Body.String(),
+		)
 	}
 
 	res = httptest.NewRecorder()
 	api.Login(res, loginRequest("192.0.2.1", "alice", "test-password", nil))
-	if res.Code != http.StatusServiceUnavailable || res.Body.String() != "{\"error\":\"authentication unavailable\"}\n" ||
-		lookupCalls != 1 || canceledLookup == nil || canceledLookup.Err() != context.Canceled {
+	if res.Code != http.StatusServiceUnavailable ||
+		res.Body.String() != "{\"error\":\"authentication unavailable\"}\n" ||
+		lookupCalls != 1 ||
+		canceledLookup == nil ||
+		canceledLookup.Err() != context.Canceled {
 		t.Errorf("DB deadline: status %d, calls %d, body %q", res.Code, lookupCalls, res.Body.String())
 	}
 }

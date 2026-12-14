@@ -39,7 +39,8 @@ func TestAuthenticationPassesUserAndPreservesContext(t *testing.T) {
 	res := httptest.NewRecorder()
 	api.Authenticate(RequireAdmin(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		user, ok := UserFromContext(r.Context())
-		if !ok || user.ID != 7 || user.Username != "alice" || user.Role != "ADMIN" || requestctx.ID(r.Context()) != "request-7" {
+		if !ok || user.ID != 7 || user.Username != "alice" || user.Role != "ADMIN" ||
+			requestctx.ID(r.Context()) != "request-7" {
 			t.Fatalf("unexpected context user: %+v", user)
 		}
 		childDeadline, ok := r.Context().Deadline()

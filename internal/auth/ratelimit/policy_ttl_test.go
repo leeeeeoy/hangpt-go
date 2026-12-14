@@ -21,10 +21,19 @@ func TestLoginRatePolicyIPCapacityExpiresAtLastCharge(t *testing.T) {
 	activeIP := netip.MustParseAddr("192.0.2.1")
 	newIP := netip.MustParseAddr("192.0.2.2")
 	assertLoginDecision(t, policy, start, activeIP, "alice", Decision{Allowed: true})
-	assertLoginDecision(t, policy, start.Add(2*time.Second), newIP, "bob", Decision{RetryAfter: 3 * time.Second, Reasons: ReasonIPCapacity})
+	assertLoginDecision(
+		t, policy, start.Add(2*time.Second), newIP, "bob",
+		Decision{RetryAfter: 3 * time.Second, Reasons: ReasonIPCapacity},
+	)
 	assertLoginDecision(t, policy, start.Add(3*time.Second), activeIP, "charlie", Decision{Allowed: true})
-	assertLoginDecision(t, policy, start.Add(5*time.Second), newIP, "bob", Decision{RetryAfter: 3 * time.Second, Reasons: ReasonIPCapacity})
-	assertLoginDecision(t, policy, start.Add(8*time.Second-time.Nanosecond), newIP, "bob", Decision{RetryAfter: time.Nanosecond, Reasons: ReasonIPCapacity})
+	assertLoginDecision(
+		t, policy, start.Add(5*time.Second), newIP, "bob",
+		Decision{RetryAfter: 3 * time.Second, Reasons: ReasonIPCapacity},
+	)
+	assertLoginDecision(
+		t, policy, start.Add(8*time.Second-time.Nanosecond), newIP, "bob",
+		Decision{RetryAfter: time.Nanosecond, Reasons: ReasonIPCapacity},
+	)
 	assertLoginDecision(t, policy, start.Add(8*time.Second), newIP, "bob", Decision{Allowed: true})
 }
 
@@ -254,7 +263,14 @@ func TestLoginRatePolicyConcurrentAdmissionAtCapacityAndExpiry(t *testing.T) {
 	}
 }
 
-func assertLoginDecision(t *testing.T, policy *loginPolicyFixture, now time.Time, ip netip.Addr, name string, want Decision) {
+func assertLoginDecision(
+	t *testing.T,
+	policy *loginPolicyFixture,
+	now time.Time,
+	ip netip.Addr,
+	name string,
+	want Decision,
+) {
 	t.Helper()
 	policy.now = now
 	if got, err := policy.TryTake(ip, name); got != want || err != nil {

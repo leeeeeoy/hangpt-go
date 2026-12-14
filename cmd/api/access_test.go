@@ -43,12 +43,18 @@ func TestHTTPSAtTrustedProxy(t *testing.T) {
 		{"direct probe", "127.0.0.1:8080", "http", 200, "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "http://other.example.com/healthz?a=b", nil)
+			request := httptest.NewRequestWithContext(
+				t.Context(),
+				http.MethodGet,
+				"http://other.example.com/healthz?a=b",
+				nil,
+			)
 			request.RemoteAddr = tc.remote
 			request.Header.Set("X-Forwarded-Proto", tc.protocol)
 			response := httptest.NewRecorder()
 			handler.ServeHTTP(response, request)
-			if response.Code != tc.status || response.Header().Get("Location") != tc.location || response.Header().Get("Strict-Transport-Security") != tc.hsts {
+			if response.Code != tc.status || response.Header().Get("Location") != tc.location ||
+				response.Header().Get("Strict-Transport-Security") != tc.hsts {
 				t.Fatalf("got status %d, headers %v", response.Code, response.Header())
 			}
 		})
