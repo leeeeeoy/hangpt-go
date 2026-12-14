@@ -7,9 +7,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/hangpt/internal/db"
 	"github.com/hangpt/internal/requestctx"
-	"github.com/jackc/pgx/v5"
 )
 
 func TestAuthenticationPassesUserAndPreservesContext(t *testing.T) {

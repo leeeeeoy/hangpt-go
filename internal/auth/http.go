@@ -10,11 +10,12 @@ import (
 	"time"
 
 	"github.com/alexedwards/argon2id"
+	"github.com/jackc/pgx/v5"
+
 	"github.com/hangpt/internal/auth/ratelimit"
 	"github.com/hangpt/internal/db"
 	"github.com/hangpt/internal/httpx"
 	"github.com/hangpt/internal/requestctx"
-	"github.com/jackc/pgx/v5"
 )
 
 type API struct {

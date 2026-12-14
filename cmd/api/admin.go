@@ -10,11 +10,12 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/hangpt/internal/auth"
 	"github.com/hangpt/internal/db"
 	"github.com/hangpt/internal/httpx"
 	"github.com/hangpt/internal/requestctx"
-	"github.com/jackc/pgx/v5"
 )
 
 type adminAPI struct {

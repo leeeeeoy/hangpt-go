@@ -8,8 +8,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/hangpt/internal/db"
 	"github.com/jackc/pgx/v5"
+
+	"github.com/hangpt/internal/db"
 )
 
 func (a *API) Authenticate(next http.Handler) http.Handler {

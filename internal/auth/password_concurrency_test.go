@@ -10,8 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/hangpt/internal/db"
 	"github.com/jackc/pgx/v5"
+
+	"github.com/hangpt/internal/db"
 )
 
 func newHashTestAPI(t *testing.T, slots, globalBurst int) *API {
