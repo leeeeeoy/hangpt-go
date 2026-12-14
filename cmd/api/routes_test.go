@@ -117,7 +117,7 @@ func TestHTTPRoutesAndRequestLogging(t *testing.T) {
 	}
 	send := func(method, path, body, token string, viaProxy bool, headers ...string) *httptest.ResponseRecorder {
 		t.Helper()
-		r := httptest.NewRequest(method, path, strings.NewReader(body))
+		r := httptest.NewRequestWithContext(t.Context(), method, path, strings.NewReader(body))
 		r.RemoteAddr = ip + ":12345"
 		if viaProxy {
 			r.RemoteAddr = proxy + ":12345"
@@ -168,7 +168,7 @@ func TestHTTPRoutesAndRequestLogging(t *testing.T) {
 		expectLog(res, tc.logPath, tc.status)
 	}
 
-	redirect := httptest.NewRequest(http.MethodDelete, "http://origin-log-fixture.example/admin/access-rules/9?hidden=test", nil)
+	redirect := httptest.NewRequestWithContext(t.Context(), http.MethodDelete, "http://origin-log-fixture.example/admin/access-rules/9?hidden=test", nil)
 	redirect.RemoteAddr = proxy + ":12345"
 	redirect.Header.Set("X-Forwarded-Proto", "http")
 	res := httptest.NewRecorder()

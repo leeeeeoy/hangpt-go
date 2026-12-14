@@ -15,13 +15,12 @@ func TestDirectPeer(t *testing.T) {
 		{"[fe80::1%eth0]:49152", "fe80::1"},
 	} {
 		t.Run(tc.remote, func(t *testing.T) {
-			request := httptest.NewRequest("GET", "/", nil)
+			request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil)
 			request.RemoteAddr = tc.remote
 			request.Header.Set("X-Forwarded-For", "198.51.100.10")
 			request.Header.Set("CF-Connecting-IP", "198.51.100.10")
-			address, err := directPeer(request)
-			if err != nil || address.String() != tc.expected {
-				t.Fatalf("got %s, %v; want %s", address, err, tc.expected)
+			if address := directPeer(request); address.String() != tc.expected {
+				t.Fatalf("got %s, want %s", address, tc.expected)
 			}
 		})
 	}
@@ -44,7 +43,7 @@ func TestHTTPSAtTrustedProxy(t *testing.T) {
 		{"direct probe", "127.0.0.1:8080", "http", 200, "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			request := httptest.NewRequest(http.MethodGet, "http://other.example.com/healthz?a=b", nil)
+			request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "http://other.example.com/healthz?a=b", nil)
 			request.RemoteAddr = tc.remote
 			request.Header.Set("X-Forwarded-Proto", tc.protocol)
 			response := httptest.NewRecorder()
@@ -72,12 +71,12 @@ func TestRequestClientIPTrustsOnlyConfiguredProxy(t *testing.T) {
 		{"trusted zoned IPv6", "172.31.245.2:443", "", []string{"fe80::1%eth0"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			r := httptest.NewRequest("GET", "/", nil)
+			r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil)
 			r.RemoteAddr = tc.remote
 			for _, value := range tc.headers {
 				r.Header.Add("CF-Connecting-IP", value)
 			}
-			peer, _ := directPeer(r)
+			peer := directPeer(r)
 			ip, err := requestClientIP(r, peer, trustedProxy)
 			if tc.expected == "" {
 				if err == nil {

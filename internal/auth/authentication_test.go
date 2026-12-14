@@ -99,10 +99,10 @@ func TestAuthenticationAndAuthorizationFailClosed(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			profileErr, lookups = tc.err, 0
-			r := httptest.NewRequest(http.MethodGet, "/admin/requests", nil)
+			r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/admin/requests", nil)
 			r.Header["Authorization"] = tc.auth
 			res := httptest.NewRecorder()
-			var handler http.Handler = protected
+			handler := protected
 			if !tc.adminOnly {
 				handler = api.Authenticate(handler)
 			}

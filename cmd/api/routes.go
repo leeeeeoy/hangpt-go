@@ -25,7 +25,7 @@ func newHTTPHandler(queries *db.Queries, authAPI *auth.API, trustedProxy netip.A
 			return
 		}
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		_, _ = w.Write([]byte("ok\n"))
+		_, _ = w.Write([]byte("ok\n")) //nolint:errcheck // A failed write cannot be recovered by sending another probe response.
 	})
 	mux.HandleFunc("POST /auth/login", authAPI.Login)
 

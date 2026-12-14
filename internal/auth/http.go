@@ -78,12 +78,12 @@ func (a *API) Login(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "authentication unavailable")
 		return
 	}
-	if stopLoginOnContextDone(w, ctx) {
+	if stopLoginOnContextDone(ctx, w) {
 		return
 	}
 	decision, err := a.loginLimit.TryTake(ip, username)
 	// If cancellation arrived during evaluation, keep any debit already committed.
-	if stopLoginOnContextDone(w, ctx) {
+	if stopLoginOnContextDone(ctx, w) {
 		return
 	}
 	if err != nil {
@@ -104,7 +104,7 @@ func (a *API) Login(w http.ResponseWriter, r *http.Request) {
 	lookupCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	user, err := a.queries.GetLoginUser(lookupCtx, username)
 	cancel()
-	if stopLoginOnContextDone(w, ctx) {
+	if stopLoginOnContextDone(ctx, w) {
 		return
 	}
 	found := err == nil
@@ -119,7 +119,7 @@ func (a *API) Login(w http.ResponseWriter, r *http.Request) {
 		hash = user.PasswordHash
 	}
 	match, err := a.checkPassword(ctx, input.Password, hash)
-	if stopLoginOnContextDone(w, ctx) {
+	if stopLoginOnContextDone(ctx, w) {
 		return
 	}
 	if errors.Is(err, errHashSlotsFull) {
@@ -150,7 +150,7 @@ func (a *API) Login(w http.ResponseWriter, r *http.Request) {
 	}{AccessToken: token, TokenType: "Bearer", ExpiresIn: int64(tokenTTL / time.Second)})
 }
 
-func stopLoginOnContextDone(w http.ResponseWriter, ctx context.Context) bool {
+func stopLoginOnContextDone(ctx context.Context, w http.ResponseWriter) bool {
 	err := ctx.Err()
 	if err == context.DeadlineExceeded {
 		writeError(w, http.StatusServiceUnavailable, "request deadline exceeded")

@@ -59,17 +59,17 @@ func TestNewRejectsInvalidLoginPolicy(t *testing.T) {
 }
 
 func loginRequest(ip, username, password string, result *LoginLog) *http.Request {
-	body, _ := json.Marshal(map[string]string{"username": username, "password": password})
-	r := httptest.NewRequest(http.MethodPost, "/auth/login", strings.NewReader(string(body)))
-	r.Header.Set("Content-Type", "application/json; charset=utf-8")
-	ctx := r.Context()
+	body, _ := json.Marshal(map[string]string{"username": username, "password": password}) //nolint:errcheck // A map containing only strings is always encodable.
+	ctx := context.Background()
 	if ip != "" {
 		ctx = requestctx.WithClientIP(ctx, netip.MustParseAddr(ip))
 	}
 	if result != nil {
 		ctx = WithLoginLog(ctx, result)
 	}
-	return r.WithContext(ctx)
+	r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/auth/login", strings.NewReader(string(body)))
+	r.Header.Set("Content-Type", "application/json; charset=utf-8")
+	return r
 }
 
 func TestLoginRatePolicyOverHTTP(t *testing.T) {
@@ -232,7 +232,7 @@ func TestLoginInputFailuresDoNotSpendBudget(t *testing.T) {
 		{"missing validated IP", `{"username":"alice","password":"pass"}`, "application/json", "", 503},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			req := httptest.NewRequest(http.MethodPost, "/auth/login", strings.NewReader(tc.body))
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/auth/login", strings.NewReader(tc.body))
 			req.Header.Set("Content-Type", tc.contentType)
 			if tc.ip != "" {
 				req = req.WithContext(requestctx.WithClientIP(req.Context(), netip.MustParseAddr(tc.ip)))

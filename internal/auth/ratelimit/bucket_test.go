@@ -117,15 +117,15 @@ func TestTokenBucketCanSpendExistingBalanceDuringClockRollback(t *testing.T) {
 
 func TestTokenBucketDurationLimits(t *testing.T) {
 	start := time.Unix(100, 0)
-	max := time.Duration(math.MaxInt64)
-	bucket, err := newTokenBucket(1, max, start)
+	maxDuration := time.Duration(math.MaxInt64)
+	bucket, err := newTokenBucket(1, maxDuration, start)
 	if err != nil {
 		t.Fatal(err)
 	}
 	assertTokenTake(t, &bucket, start, 1, true, 0)
-	assertTokenTake(t, &bucket, start.Add(-time.Second), 1, false, max)
-	assertTokenTake(t, &bucket, start.Add(max/2), 1, false, max-max/2)
-	assertTokenTake(t, &bucket, start.Add(max).Add(time.Hour), 1, true, 0)
+	assertTokenTake(t, &bucket, start.Add(-time.Second), 1, false, maxDuration)
+	assertTokenTake(t, &bucket, start.Add(maxDuration/2), 1, false, maxDuration-maxDuration/2)
+	assertTokenTake(t, &bucket, start.Add(maxDuration).Add(time.Hour), 1, true, 0)
 }
 
 func assertTokenTake(t *testing.T, bucket *tokenBucket, now time.Time, cost int, wantAllowed bool, wantWait time.Duration) {

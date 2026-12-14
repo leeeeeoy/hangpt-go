@@ -39,6 +39,36 @@ docker compose --env-file .env.local -f compose.local.yaml down
 
 `down` 후에도 DB 데이터는 `hangpt_postgres_data` 볼륨에 남습니다. PostgreSQL 이미지는 볼륨을 처음 초기화할 때 환경 파일의 계정과 비밀번호를 적용합니다.
 
+## Go 린터와 포맷터
+
+저장소 루트에서 [공식 설치 스크립트](https://golangci-lint.run/docs/welcome/install/local/)로 `.golangci-lint-version`에 고정한 버전을 설치합니다. 스크립트는 플랫폼에 맞는 공식 바이너리와 체크섬을 내려받습니다. 프로젝트의 Git 제외 디렉터리인 `bin/`에 설치하므로 시스템에 이미 설치한 도구와 함께 사용할 수 있습니다.
+
+```sh
+(
+  set -e
+  lint_version=$(cat .golangci-lint-version)
+  lint_installer=$(mktemp)
+  trap 'rm -f "$lint_installer"' EXIT
+  curl -fsSL "https://raw.githubusercontent.com/golangci/golangci-lint/$lint_version/install.sh" -o "$lint_installer"
+  sh "$lint_installer" -b ./bin "$lint_version"
+)
+export PATH="$PWD/bin:$PATH"
+golangci-lint version
+```
+
+```sh
+golangci-lint config verify
+golangci-lint linters
+golangci-lint run ./...
+golangci-lint fmt --diff
+```
+
+`gofmt`로 Go 구문을 정리하고 `goimports`는 외부 라이브러리와 `github.com/hangpt` 모듈의 import를 별도 그룹으로 정리합니다. 표준 `// Code generated … DO NOT EDIT.` 표식이 있는 파일은 린터 진단과 GolangCI-Lint 포맷 대상에서 제외합니다. 테스트는 검사 대상입니다.
+
+`golangci-lint fmt`는 포맷을 파일에 적용하고, `golangci-lint run --fix ./...`는 지원되는 린터 수정까지 적용합니다. 자동 수정 전후에 `git diff`로 바뀐 내용을 검토합니다. 보안 규칙은 `golangci-lint run --enable-only=gosec ./...`로 별도로 실행해 경고의 맥락을 확인합니다. CI는 고정 버전으로 스키마와 전체 린터를 검사하며 Go 테스트, Race Detector, 모듈 검증, `go vet`도 실행합니다.
+
+VS Code에서는 공식 Go 확장(`golang.go`)을 설치하고 저장소 루트를 엽니다. 프로젝트 설정은 `golangci-lint-v2` 도구 항목과 저장 시 포맷에 모두 `bin/golangci-lint`를 연결합니다. 수동 설치 바이너리의 이름은 `golangci-lint`이며, 확장의 `Go: Install/Update Tools`가 설치하는 `golangci-lint-v2`는 v1과 공존하기 위한 이름입니다. 이 프로젝트에서는 위에서 설치한 고정 버전 하나를 사용합니다. 저장 시 현재 패키지에서 `--fast-only`에 해당하는 규칙만 실행하고, CLI와 CI는 `.golangci.yml`의 전체 규칙을 실행합니다. gopls의 진단과 편집 기능은 계속 사용할 수 있습니다.
+
 ## 운영 서버
 
 운영 프로젝트 `hangpt-prod`는 `.env.prod`, 전용 네트워크, `hangpt-prod_postgres_data` 볼륨을 사용합니다. Go 바이너리는 멀티스테이지 빌드로 만들고 Alpine 런타임에서 일반 사용자로 실행합니다. 운영 API와 PostgreSQL은 Docker 네트워크에서만 수신합니다. API는 스키마 소유자와 분리된 `hangpt_app` 역할로 접속합니다. `.env.prod`에는 기존 DB 설정과 JWT 키 외에 별도로 생성한 `POSTGRES_APP_PASSWORD`가 필요합니다.

@@ -13,9 +13,12 @@ import (
 	"github.com/hangpt/internal/requestctx"
 )
 
-func directPeer(r *http.Request) (netip.Addr, error) {
+func directPeer(r *http.Request) netip.Addr {
 	address, err := netip.ParseAddrPort(r.RemoteAddr)
-	return address.Addr().WithZone("").Unmap(), err
+	if err != nil {
+		return netip.Addr{}
+	}
+	return address.Addr().WithZone("").Unmap()
 }
 
 func requestClientIP(r *http.Request, peer, trustedProxy netip.Addr) (netip.Addr, error) {
@@ -39,7 +42,7 @@ func requestClientIP(r *http.Request, peer, trustedProxy netip.Addr) (netip.Addr
 func enforceAccess(queries *db.Queries, trustedProxy netip.Addr, publicHost string) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			peer, _ := directPeer(r)
+			peer := directPeer(r)
 			if publicHost != "" && peer.IsValid() && peer == trustedProxy {
 				switch r.Header.Get("X-Forwarded-Proto") {
 				case "https":

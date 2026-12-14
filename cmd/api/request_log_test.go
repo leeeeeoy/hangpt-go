@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -17,7 +18,9 @@ import (
 func TestRequestLogs(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = io.WriteString(w, "ok")
+		if _, err := io.WriteString(w, "ok"); err != nil {
+			t.Fatal(err)
+		}
 	})
 	mux.HandleFunc("POST /auth/login", func(w http.ResponseWriter, _ *http.Request) {
 		http.Error(w, "invalid credentials", http.StatusUnauthorized)
@@ -27,7 +30,9 @@ func TestRequestLogs(t *testing.T) {
 			http.Error(w, "database unavailable", http.StatusServiceUnavailable)
 			return
 		}
-		_, _ = io.WriteString(w, "ok")
+		if _, err := io.WriteString(w, "ok"); err != nil {
+			t.Fatal(err)
+		}
 	})
 
 	for _, tc := range []struct {
@@ -45,7 +50,7 @@ func TestRequestLogs(t *testing.T) {
 		t.Run(tc.target, func(t *testing.T) {
 			var logs bytes.Buffer
 			handler := logRequests(mux, slog.New(slog.NewJSONHandler(&logs, nil)), new(recentRequests))(mux)
-			req := httptest.NewRequest(tc.method, tc.target, strings.NewReader("secret-marker"))
+			req := httptest.NewRequestWithContext(t.Context(), tc.method, tc.target, strings.NewReader("secret-marker"))
 			req.Header.Set("Authorization", "Bearer secret-marker")
 			req.Header.Set("X-Request-ID", "client-id")
 			res := httptest.NewRecorder()
@@ -99,7 +104,7 @@ func TestRequestLogContextOutcome(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			if tc.ctxError == context.DeadlineExceeded {
+			if errors.Is(tc.ctxError, context.DeadlineExceeded) {
 				var stopDeadline context.CancelFunc
 				ctx, stopDeadline = context.WithDeadline(ctx, time.Unix(1, 0))
 				defer stopDeadline()
@@ -109,7 +114,7 @@ func TestRequestLogContextOutcome(t *testing.T) {
 				if tc.written != 0 {
 					w.WriteHeader(tc.written)
 				}
-				if tc.ctxError == context.Canceled {
+				if errors.Is(tc.ctxError, context.Canceled) {
 					cancel()
 				}
 			})
@@ -131,7 +136,7 @@ func TestRequestLogContextOutcome(t *testing.T) {
 				entry.Path != "/auth/login" || len(entries) != 1 || entries[0].Status != tc.logStatus {
 				t.Fatalf("HTTP %d, log %+v, recent %+v", response.Code, entry, entries)
 			}
-			if tc.written == 0 && tc.ctxError == context.DeadlineExceeded &&
+			if tc.written == 0 && errors.Is(tc.ctxError, context.DeadlineExceeded) &&
 				(response.Body.String() != "request deadline exceeded\n" || response.Header().Get("Cache-Control") != "no-store") {
 				t.Fatalf("unexpected deadline response: headers %v, body %q", response.Header(), response.Body.String())
 			}
