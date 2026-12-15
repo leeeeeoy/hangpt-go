@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { cpSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 function matchOnce(source, pattern, description) {
@@ -40,11 +40,12 @@ export function prepareExperimentSource(source, work, limit) {
   }
 
   const main = join(work, 'cmd/api/main.go');
-  const auth = join(work, 'internal/auth/http.go');
   const updatedMain = setExperimentHashLimit(readFileSync(main, 'utf8'), limit);
+  const login = join(work, 'internal/auth/login.go');
+  const auth = existsSync(login) ? login : join(work, 'internal/auth/http.go');
   const authSource = readFileSync(auth, 'utf8');
   const verifier = /^[ \t]*verifyPassword:\s*(argon2id\s*\.\s*ComparePasswordAndHash)(?=\s*,)/gm;
-  const field = matchOnce(authSource, verifier, 'password verifier initializer in internal/auth/http.go');
+  const field = matchOnce(authSource, verifier, `password verifier initializer in ${auth}`);
   const end = field.index + field[0].length;
   const start = end - field[1].length;
 

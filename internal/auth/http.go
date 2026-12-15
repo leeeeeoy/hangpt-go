@@ -2,15 +2,11 @@ package auth
 
 import (
 	"context"
-	"encoding/hex"
 	"errors"
-	"log"
 	"net/http"
+	"net/netip"
 	"strconv"
 	"time"
-
-	"github.com/alexedwards/argon2id"
-	"github.com/jackc/pgx/v5"
 
 	"github.com/hangpt/internal/auth/ratelimit"
 	"github.com/hangpt/internal/db"
@@ -19,12 +15,9 @@ import (
 )
 
 type API struct {
-	queries        *db.Queries
-	key            []byte
-	dummyHash      string
-	loginLimit     *ratelimit.Policy
-	hashSlots      chan struct{}
-	verifyPassword func(password, hash string) (bool, error)
+	queries *db.Queries
+	key     []byte
+	login   *loginService
 }
 
 func New(
@@ -34,32 +27,11 @@ func New(
 	clock func() time.Time,
 	maxConcurrentHashes int,
 ) (*API, error) {
-	if maxConcurrentHashes < 1 {
-		return nil, errors.New("password verification concurrency must be positive")
-	}
-
-	key, err := hex.DecodeString(secret)
-	if err != nil || len(key) != 32 {
-		return nil, errors.New("JWT_SECRET must be a 32-byte key encoded as 64 hex characters")
-	}
-
-	policy, err := ratelimit.New(config, clock, NormalizeUsername)
+	login, err := newLoginService(sqlcLoginUserStore{queries: queries}, secret, config, clock, maxConcurrentHashes)
 	if err != nil {
 		return nil, err
 	}
-
-	hash, err := HashPassword("hangpt unused password")
-	if err != nil {
-		return nil, err
-	}
-	return &API{
-		queries:        queries,
-		key:            key,
-		dummyHash:      hash,
-		loginLimit:     policy,
-		hashSlots:      make(chan struct{}, maxConcurrentHashes),
-		verifyPassword: argon2id.ComparePasswordAndHash,
-	}, nil
+	return &API{queries: queries, key: login.key, login: login}, nil
 }
 
 func (a *API) Login(w http.ResponseWriter, r *http.Request) {
@@ -77,100 +49,34 @@ func (a *API) Login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	username, validUsername := NormalizeUsername(input.Username)
-	if !validUsername || input.Password == "" || len(input.Password) > MaxPasswordBytes {
-		writeError(w, http.StatusUnauthorized, "invalid credentials")
-		return
-	}
-
 	ctx := r.Context()
 	ip, ok := requestctx.ClientIP(ctx)
 	if !ok {
-		writeError(w, http.StatusServiceUnavailable, "authentication unavailable")
-		return
-	}
-	if stopLoginOnContextDone(ctx, w) {
-		return
+		ip = netip.Addr{}
 	}
 
-	decision, err := a.loginLimit.TryTake(ip, username)
-	// If cancellation arrived during evaluation, keep any debit already committed.
-	if stopLoginOnContextDone(ctx, w) {
+	result, err := a.login.authenticate(ctx, ip, input.Username, input.Password, loginLogFromContext(ctx))
+	switch {
+	case err == nil:
+		httpx.WriteJSON(w, http.StatusOK, struct {
+			AccessToken string `json:"access_token"`
+			TokenType   string `json:"token_type"`
+			ExpiresIn   int64  `json:"expires_in"`
+		}{AccessToken: result.token, TokenType: "Bearer", ExpiresIn: int64(tokenTTL / time.Second)})
+	case errors.Is(err, context.Canceled):
 		return
-	}
-	if err != nil {
-		log.Printf("login rate policy failed: %v", err)
-		writeError(w, http.StatusServiceUnavailable, "authentication unavailable")
-		return
-	}
-
-	loginLog := loginLogFromContext(ctx)
-	if loginLog != nil {
-		loginLog.RateDecision = decision
-	}
-	if !decision.Allowed {
-		w.Header().Set("Retry-After", strconv.FormatInt(retryAfterSeconds(decision.RetryAfter), 10))
-		writeError(w, http.StatusTooManyRequests, "too many login attempts")
-		return
-	}
-
-	lookupCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-	user, err := a.queries.GetLoginUser(lookupCtx, username)
-	cancel()
-	if stopLoginOnContextDone(ctx, w) {
-		return
-	}
-	found := err == nil
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		log.Printf("login lookup failed: %v", err)
-		writeError(w, http.StatusServiceUnavailable, "authentication unavailable")
-		return
-	}
-
-	// Unknown users take the same password verification path as known users.
-	hash := a.dummyHash
-	if found {
-		hash = user.PasswordHash
-	}
-
-	match, err := a.checkPassword(ctx, input.Password, hash)
-	if stopLoginOnContextDone(ctx, w) {
-		return
-	}
-	if errors.Is(err, errHashSlotsFull) {
-		if loginLog != nil {
-			loginLog.HashOutcome = "saturated"
-		}
-		writeError(w, http.StatusServiceUnavailable, "authentication unavailable")
-		return
-	}
-	if err != nil && loginLog != nil {
-		loginLog.HashOutcome = "error"
-	}
-	if !found || !match || err != nil {
-		writeError(w, http.StatusUnauthorized, "invalid credentials")
-		return
-	}
-
-	token, err := signToken(a.key, user.ID, time.Now())
-	if err != nil {
-		log.Printf("access token signing failed: %v", err)
-		writeError(w, http.StatusInternalServerError, "authentication unavailable")
-		return
-	}
-	httpx.WriteJSON(w, http.StatusOK, struct {
-		AccessToken string `json:"access_token"`
-		TokenType   string `json:"token_type"`
-		ExpiresIn   int64  `json:"expires_in"`
-	}{AccessToken: token, TokenType: "Bearer", ExpiresIn: int64(tokenTTL / time.Second)})
-}
-
-func stopLoginOnContextDone(ctx context.Context, w http.ResponseWriter) bool {
-	err := ctx.Err()
-	if err == context.DeadlineExceeded {
+	case errors.Is(err, context.DeadlineExceeded):
 		writeError(w, http.StatusServiceUnavailable, "request deadline exceeded")
+	case errors.Is(err, errInvalidCredentials):
+		writeError(w, http.StatusUnauthorized, "invalid credentials")
+	case errors.Is(err, errLoginRateLimited):
+		w.Header().Set("Retry-After", strconv.FormatInt(retryAfterSeconds(result.retryAfter), 10))
+		writeError(w, http.StatusTooManyRequests, "too many login attempts")
+	case errors.Is(err, errTokenSigning):
+		writeError(w, http.StatusInternalServerError, "authentication unavailable")
+	default:
+		writeError(w, http.StatusServiceUnavailable, "authentication unavailable")
 	}
-	return err != nil
 }
 
 func Me(w http.ResponseWriter, r *http.Request) {

@@ -9,7 +9,7 @@ import (
 type loginLogKey struct{}
 
 // LoginLog carries a request's login outcomes to its outer logger. Only the
-// login handler writes to it, and the logger reads it after the handler returns.
+// login service writes to it, and the logger reads it after the handler returns.
 type LoginLog struct {
 	RateDecision ratelimit.Decision
 	HashOutcome  string

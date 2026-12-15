@@ -12,6 +12,7 @@ const root = fileURLToPath(new URL('..', import.meta.url));
 const phase1Ref = '48231fd5b2f2f6851e9779a57b7adcc0355f297c';
 const mainPath = 'cmd/api/main.go';
 const authPath = 'internal/auth/http.go';
+const loginPath = 'internal/auth/login.go';
 const observerPath = 'internal/auth/experiment_observe.go';
 const verifier = 'verifyPassword: argon2id.ComparePasswordAndHash,';
 const observed = 'verifyPassword: observeExperimentHash(argon2id.ComparePasswordAndHash),';
@@ -83,8 +84,9 @@ test('benchmark preparation copies and instruments the current production source
   const dir = scratch(t);
   const main = readFileSync(join(root, mainPath), 'utf8');
   const auth = readFileSync(join(root, authPath), 'utf8');
+  const login = readFileSync(join(root, loginPath), 'utf8');
   assert.throws(() => setExperimentHashLimit(main, 'phase1'), /requires the pre-semaphore source/);
-  assert.ok(auth.includes(verifier));
+  assert.ok(login.includes(verifier));
 
   for (const slots of ['1', '2', '4']) {
     const work = join(dir, slots);
@@ -93,11 +95,13 @@ test('benchmark preparation copies and instruments the current production source
     const slotArgument = /time\s*\.\s*Now\s*,\s*([0-9]+)\s*,?\s*\)/;
     assert.equal(preparedMain.match(slotArgument)?.[1], slots);
     assert.equal(preparedMain.replace(slotArgument, match => match.replace(slots, '2')), main);
-    assert.equal(readFileSync(join(work, authPath), 'utf8'), auth.replace(verifier, observed));
+    assert.equal(readFileSync(join(work, authPath), 'utf8'), auth);
+    assert.equal(readFileSync(join(work, loginPath), 'utf8'), login.replace(verifier, observed));
     assert.match(readFileSync(join(work, observerPath), 'utf8'), /func observeExperimentHash\(/);
   }
   assert.equal(readFileSync(join(root, mainPath), 'utf8'), main);
   assert.equal(readFileSync(join(root, authPath), 'utf8'), auth);
+  assert.equal(readFileSync(join(root, loginPath), 'utf8'), login);
 });
 
 test('missing or duplicate password verifier fields fail source preparation', t => {

@@ -27,14 +27,14 @@ func HashPassword(password string) (string, error) {
 	return argon2id.CreateHash(password, &passwordParams)
 }
 
-func (a *API) checkPassword(ctx context.Context, password, hash string) (bool, error) {
+func (s *loginService) checkPassword(ctx context.Context, password, hash string) (bool, error) {
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
 
 	select {
-	case a.hashSlots <- struct{}{}:
-		defer func() { <-a.hashSlots }()
+	case s.hashSlots <- struct{}{}:
+		defer func() { <-s.hashSlots }()
 	default:
 		return false, errHashSlotsFull
 	}
@@ -43,5 +43,5 @@ func (a *API) checkPassword(ctx context.Context, password, hash string) (bool, e
 		return false, err
 	}
 	// The verifier has no context support. Keep the slot until it returns.
-	return a.verifyPassword(password, hash)
+	return s.verifyPassword(password, hash)
 }

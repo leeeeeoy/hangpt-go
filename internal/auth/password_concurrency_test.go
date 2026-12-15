@@ -79,7 +79,7 @@ func TestHashConcurrencySharesSlotsAndWaitsForCanceledHash(t *testing.T) {
 		}
 	})
 	var active, calls atomic.Int32
-	api.verifyPassword = func(password, hash string) (bool, error) {
+	api.login.verifyPassword = func(password, hash string) (bool, error) {
 		calls.Add(1)
 		if n := active.Add(1); n > 2 {
 			t.Errorf("hash concurrency = %d, exceeds two slots", n)
@@ -99,7 +99,7 @@ func TestHashConcurrencySharesSlotsAndWaitsForCanceledHash(t *testing.T) {
 	first := startLogin(api, known.WithContext(ctx))
 	second := startLogin(api, loginRequest(ip, "unknown", "hold", nil))
 	hashes := map[string]bool{awaitHashTest(t, started): true, awaitHashTest(t, started): true}
-	if len(hashes) != 2 || !hashes["stored-hash"] || !hashes[api.dummyHash] || active.Load() != 2 {
+	if len(hashes) != 2 || !hashes["stored-hash"] || !hashes[api.login.dummyHash] || active.Load() != 2 {
 		t.Fatal("stored and dummy verification did not occupy the two shared slots")
 	}
 
@@ -164,7 +164,7 @@ func TestHashConcurrencyDoesNotRefundRateTokens(t *testing.T) {
 		}
 	})
 	var calls atomic.Int32
-	api.verifyPassword = func(_, _ string) (bool, error) {
+	api.login.verifyPassword = func(_, _ string) (bool, error) {
 		if calls.Add(1) == 1 {
 			close(started)
 			<-release
@@ -200,7 +200,7 @@ func TestHashConcurrencyDoesNotRefundRateTokens(t *testing.T) {
 
 func TestHashConcurrencyReleasesSlotAfterMismatchOrError(t *testing.T) {
 	api := newHashTestAPI(t, 1, 4)
-	api.verifyPassword = func(password, _ string) (bool, error) {
+	api.login.verifyPassword = func(password, _ string) (bool, error) {
 		switch password {
 		case "wrong":
 			return false, nil
@@ -220,14 +220,14 @@ func TestHashConcurrencyReleasesSlotAfterMismatchOrError(t *testing.T) {
 	} {
 		entry := new(LoginLog)
 		res := awaitHashTest(t, startLogin(api, loginRequest("192.0.2.1", "alice", tc.password, entry)))
-		if res.Code != tc.status || entry.HashOutcome != tc.outcome || len(api.hashSlots) != 0 ||
+		if res.Code != tc.status || entry.HashOutcome != tc.outcome || len(api.login.hashSlots) != 0 ||
 			strings.Contains(res.Body.String(), "private fixture error detail") {
 			t.Fatalf(
 				"%s: status %d, outcome %q, occupied slots %d",
 				tc.password,
 				res.Code,
 				entry.HashOutcome,
-				len(api.hashSlots),
+				len(api.login.hashSlots),
 			)
 		}
 	}
@@ -249,15 +249,15 @@ func (ctx *cancelAfterSlot) Err() error {
 
 func TestHashConcurrencyChecksCancellationBeforeAndAfterAcquiring(t *testing.T) {
 	api := newHashTestAPI(t, 1, 4)
-	api.verifyPassword = func(_, _ string) (bool, error) {
+	api.login.verifyPassword = func(_, _ string) (bool, error) {
 		t.Fatal("canceled context reached hash verification")
 		return false, nil
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, err := api.checkPassword(ctx, "fixture", "fixture"); !errors.Is(err, context.Canceled) ||
-		len(api.hashSlots) != 0 {
-		t.Fatalf("pre-canceled request: error %v, occupied slots %d", err, len(api.hashSlots))
+	if _, err := api.login.checkPassword(ctx, "fixture", "fixture"); !errors.Is(err, context.Canceled) ||
+		len(api.login.hashSlots) != 0 {
+		t.Fatalf("pre-canceled request: error %v, occupied slots %d", err, len(api.login.hashSlots))
 	}
 	r := loginRequest("192.0.2.1", "alice", "pre-canceled", nil)
 	res := httptest.NewRecorder()
@@ -271,13 +271,13 @@ func TestHashConcurrencyChecksCancellationBeforeAndAfterAcquiring(t *testing.T) 
 	ctx, cancel = context.WithCancel(t.Context())
 	defer cancel()
 	secondCheck := &cancelAfterSlot{Context: ctx, cancel: cancel}
-	if _, err := api.checkPassword(secondCheck, "fixture", "fixture"); !errors.Is(err, context.Canceled) ||
-		secondCheck.checks != 2 || len(api.hashSlots) != 0 {
+	if _, err := api.login.checkPassword(secondCheck, "fixture", "fixture"); !errors.Is(err, context.Canceled) ||
+		secondCheck.checks != 2 || len(api.login.hashSlots) != 0 {
 		t.Fatalf(
 			"canceled at acquisition: error %v, checks %d, occupied slots %d",
 			err,
 			secondCheck.checks,
-			len(api.hashSlots),
+			len(api.login.hashSlots),
 		)
 	}
 }
@@ -296,7 +296,7 @@ func (w blockedLoginResponse) WriteHeader(status int) {
 
 func TestHashConcurrencyReleasesSlotBeforeWritingResponse(t *testing.T) {
 	api := newHashTestAPI(t, 1, 4)
-	api.verifyPassword = func(_, _ string) (bool, error) { return true, nil }
+	api.login.verifyPassword = func(_, _ string) (bool, error) { return true, nil }
 	writer := blockedLoginResponse{httptest.NewRecorder(), make(chan struct{}), make(chan struct{})}
 	defer close(writer.release)
 	const ip = "192.0.2.1"
@@ -310,11 +310,13 @@ func TestHashConcurrencyReleasesSlotBeforeWritingResponse(t *testing.T) {
 func TestLoginCancelsDBTimeoutBeforeHash(t *testing.T) {
 	api := newHashTestAPI(t, 2, 4)
 	var lookupCtx context.Context
-	api.queries = db.New(testQueries{queryRow: func(ctx context.Context, _ string, _ ...any) pgx.Row {
-		lookupCtx = ctx
-		return testRow(func(...any) error { return pgx.ErrNoRows })
-	}})
-	api.verifyPassword = func(_, _ string) (bool, error) {
+	api.login.users = sqlcLoginUserStore{
+		queries: db.New(testQueries{queryRow: func(ctx context.Context, _ string, _ ...any) pgx.Row {
+			lookupCtx = ctx
+			return testRow(func(...any) error { return pgx.ErrNoRows })
+		}}),
+	}
+	api.login.verifyPassword = func(_, _ string) (bool, error) {
 		if _, ok := lookupCtx.Deadline(); !ok || !errors.Is(lookupCtx.Err(), context.Canceled) {
 			t.Fatal("DB timeout context was not canceled before password verification")
 		}

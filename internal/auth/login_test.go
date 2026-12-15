@@ -142,7 +142,7 @@ func TestLoginRatePolicyOverHTTP(t *testing.T) {
 				scenario.config(&config)
 			}
 			api := newTestAPI(t, q, config, func() time.Time { return now })
-			api.verifyPassword = func(_, _ string) (bool, error) { hashes++; return false, nil }
+			api.login.verifyPassword = func(_, _ string) (bool, error) { hashes++; return false, nil }
 
 			admitted := 0
 			for i, step := range scenario.steps {
@@ -180,7 +180,7 @@ func TestLoginRatePolicyConcurrentHTTPRequests(t *testing.T) {
 		return testRow(func(...any) error { return pgx.ErrNoRows })
 	}})
 	api := newTestAPI(t, q, loginTestConfig(), func() time.Time { return time.Unix(1000, 0) })
-	api.verifyPassword = func(_, _ string) (bool, error) { hashes.Add(1); return false, nil }
+	api.login.verifyPassword = func(_, _ string) (bool, error) { hashes.Add(1); return false, nil }
 	var wg sync.WaitGroup
 	start := make(chan struct{})
 	for i := range 32 {
@@ -224,7 +224,7 @@ func TestLoginInputFailuresDoNotSpendBudget(t *testing.T) {
 	cfg := loginTestConfig()
 	cfg.GlobalBurst = 1
 	api := newTestAPI(t, q, cfg, func() time.Time { return time.Unix(1000, 0) })
-	api.verifyPassword = func(_, _ string) (bool, error) { return false, nil }
+	api.login.verifyPassword = func(_, _ string) (bool, error) { return false, nil }
 
 	for _, tc := range []struct {
 		name, body, contentType, ip string
@@ -238,6 +238,7 @@ func TestLoginInputFailuresDoNotSpendBudget(t *testing.T) {
 		{"empty password", `{"username":"alice","password":""}`, "application/json", "192.0.2.1", 401},
 		{"password too large", `{"username":"alice","password":"` + strings.Repeat("a", MaxPasswordBytes+1) + `"}`, "application/json", "192.0.2.1", 401},
 		{"missing validated IP", `{"username":"alice","password":"pass"}`, "application/json", "", 503},
+		{"invalid credentials before missing IP", `{"username":"alice","password":""}`, "application/json", "", 401},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			req := httptest.NewRequestWithContext(
@@ -254,6 +255,11 @@ func TestLoginInputFailuresDoNotSpendBudget(t *testing.T) {
 			api.Login(res, req)
 			if res.Code != tc.status || res.Header().Get("Retry-After") != "" || lookups != 0 {
 				t.Fatalf("status %d, headers %v, lookups %d", res.Code, res.Header(), lookups)
+			}
+			if tc.status == http.StatusUnauthorized && (res.Header().Get("WWW-Authenticate") != "" ||
+				res.Header().Get("Cache-Control") != "no-store" ||
+				res.Body.String() != "{\"error\":\"invalid credentials\"}\n") {
+				t.Fatalf("login 401 headers %v, body %q", res.Header(), res.Body.String())
 			}
 		})
 	}
@@ -274,7 +280,7 @@ func TestLoginCanceledBeforePolicyKeepsBudget(t *testing.T) {
 	config := loginTestConfig()
 	config.GlobalBurst = 1
 	api := newTestAPI(t, queries, config, func() time.Time { return time.Unix(1000, 0) })
-	api.verifyPassword = func(_, _ string) (bool, error) {
+	api.login.verifyPassword = func(_, _ string) (bool, error) {
 		hashes++
 		return false, nil
 	}
@@ -317,7 +323,7 @@ func TestLoginCanceledDuringPolicySkipsLookupWithoutRefund(t *testing.T) {
 		}
 		return time.Unix(1000, 0)
 	})
-	api.verifyPassword = func(_, _ string) (bool, error) {
+	api.login.verifyPassword = func(_, _ string) (bool, error) {
 		t.Fatal("canceled request reached the hash verifier")
 		return false, nil
 	}
@@ -349,7 +355,7 @@ func TestLoginDeadlineResponses(t *testing.T) {
 		return testRow(func(...any) error { return context.DeadlineExceeded })
 	}})
 	api := newTestAPI(t, queries, loginTestConfig(), time.Now)
-	api.verifyPassword = func(_, _ string) (bool, error) {
+	api.login.verifyPassword = func(_, _ string) (bool, error) {
 		t.Error("deadline failure reached the hash verifier")
 		return false, nil
 	}
@@ -390,7 +396,7 @@ func TestLoginPolicyErrorStopsAuthentication(t *testing.T) {
 	}})
 	config := loginTestConfig()
 	api := newTestAPI(t, queries, config, time.Now)
-	api.verifyPassword = func(_, _ string) (bool, error) {
+	api.login.verifyPassword = func(_, _ string) (bool, error) {
 		t.Fatal("policy error reached password verification")
 		return false, nil
 	}
@@ -399,7 +405,7 @@ func TestLoginPolicyErrorStopsAuthentication(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	api.loginLimit = policy
+	api.login.loginLimit = policy
 
 	res := httptest.NewRecorder()
 	api.Login(res, loginRequest("192.0.2.1", "alice", "test-password", nil))
@@ -422,7 +428,7 @@ func TestLoginUnknownAccountAndWrongPassword(t *testing.T) {
 	}})
 	api := newTestAPI(t, q, loginTestConfig(), time.Now)
 	var verified []string
-	api.verifyPassword = func(_, hash string) (bool, error) {
+	api.login.verifyPassword = func(_, hash string) (bool, error) {
 		verified = append(verified, hash)
 		return false, nil
 	}
@@ -433,7 +439,7 @@ func TestLoginUnknownAccountAndWrongPassword(t *testing.T) {
 			t.Fatalf("%s: status %d, body %s", username, res.Code, res.Body.String())
 		}
 	}
-	if len(verified) != 2 || verified[0] != "stored-hash" || verified[1] != api.dummyHash {
+	if len(verified) != 2 || verified[0] != "stored-hash" || verified[1] != api.login.dummyHash {
 		t.Fatalf("wrong password paths: %d verifications", len(verified))
 	}
 }
