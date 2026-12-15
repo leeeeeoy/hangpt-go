@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
+
+import { prepareExperimentSource } from './argon2id-experiment-source.mjs';
 
 const [sourceArg, limit] = process.argv.slice(2);
 if (process.argv.length !== 4 || !['phase1', '1', '2', '4'].includes(limit)) {
@@ -43,12 +45,6 @@ function compose(args, input, timeout = 20000) {
   return res.stdout;
 }
 
-function replaceOnce(path, before, after) {
-  const text = readFileSync(path, 'utf8');
-  assert.equal(text.split(before).length, 2, `unexpected source layout: ${path}`);
-  writeFileSync(path, text.replace(before, after));
-}
-
 function memory() {
   const values = compose(['exec', '-T', 'api', 'cat', '/sys/fs/cgroup/memory.current', '/sys/fs/cgroup/memory.peak'])
     .trim().split(/\s+/).map(Number);
@@ -71,45 +67,7 @@ async function login() {
 let composeStarted = false;
 try {
   requireLocalDocker();
-  mkdirSync(work);
-  for (const path of ['cmd', 'internal', 'db', 'go.mod', 'go.sum', 'Dockerfile', '.dockerignore', 'compose.local.yaml']) {
-    cpSync(join(source, path), join(work, path), { recursive: true });
-  }
-  const init = join(work, 'cmd/api/main.go');
-  if (limit === 'phase1') {
-    assert.ok(readFileSync(init, 'utf8').includes('}, time.Now)'), 'phase1 requires the pre-semaphore source');
-  } else {
-    replaceOnce(init, '}, time.Now, 2)', `}, time.Now, ${limit})`);
-  }
-  replaceOnce(join(work, 'internal/auth/http.go'), 'verifyPassword: argon2id.ComparePasswordAndHash,',
-    'verifyPassword: observeExperimentHash(argon2id.ComparePasswordAndHash),');
-  writeFileSync(join(work, 'internal/auth/experiment_observe.go'), `package auth
-
-import (
-	"log"
-	"os"
-	"strings"
-	"sync/atomic"
-	"time"
-)
-
-func observeExperimentHash(verify func(string, string) (bool, error)) func(string, string) (bool, error) {
-	var active atomic.Int64
-	return func(password, hash string) (bool, error) {
-		log.Printf("experiment_hash_start active=%d", active.Add(1))
-		start := time.Now()
-		match, err := verify(password, hash)
-		elapsed := time.Since(start)
-		active.Add(-1)
-		current, readErr := os.ReadFile("/sys/fs/cgroup/memory.current")
-		if readErr != nil {
-			log.Printf("experiment_memory_sample_failed")
-		}
-		log.Printf("experiment_hash_end us=%d current=%s", elapsed.Microseconds(), strings.TrimSpace(string(current)))
-		return match, err
-	}
-}
-`);
+  prepareExperimentSource(source, work, limit);
   writeFileSync(envFile, [
     `APP_PORT=${port}`, 'POSTGRES_PORT=15477', 'POSTGRES_DB=experiment', 'POSTGRES_USER=experiment',
     `POSTGRES_PASSWORD=${randomBytes(24).toString('hex')}`, `JWT_SECRET=${randomBytes(32).toString('hex')}`, '',
