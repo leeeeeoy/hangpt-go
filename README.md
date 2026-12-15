@@ -79,6 +79,17 @@ VS Code에서는 공식 Go 확장(`golang.go`)을 설치하고 저장소 루트�
 
 저장 시 `golangci-lint fmt --stdin`이 소스의 줄바꿈을 바꿉니다. 120열 눈금과 Word Wrap은 화면 표시 기능입니다. 패키지 단위 저장 검사는 `--fast-only`를 사용하며 v2.16.0의 `wsl_v5`는 CLI와 CI의 전체 검사에서 실행됩니다. 여백 린터의 자동 수정은 위의 명령으로 별도 실행합니다. gopls의 진단과 편집 기능은 계속 사용할 수 있습니다.
 
+## 패키지 경계와 회귀 검사
+
+| 패키지 | 책임과 의존성 경계 |
+| --- | --- |
+| `cmd/api`, `internal/auth` | 서버·미들웨어 조립과 HTTP 인증·인가를 담당합니다. 기존 의존 방향을 유지합니다. |
+| `internal/auth/ratelimit` | 시간 크레딧, 버킷 차감, TTL과 동시성 정책을 담당합니다. 표준 라이브러리만 허용하며 `net/http`와 `database/sql` 계열은 제한합니다. 외부 테스트 파일 `account_test.go`만 실제 사용자 이름 정규화 계약을 확인하기 위해 `auth`와 `ratelimit`를 가져올 수 있습니다. |
+| `internal/requestctx`, `internal/httpx` | 각각 요청 단위 값 저장·조회, HTTP 변환을 담당하며 표준 라이브러리만 허용합니다. |
+| `internal/db` | PostgreSQL 데이터 접근을 담당합니다. 직접 작성한 Go 소스의 인증·HTTP 역방향 import를 제한합니다. 현재 sqlc 생성 파일은 기존 생성 코드 제외 규칙이 적용되어 depguard 검사 범위에서 빠집니다. |
+
+`depguard`는 위 경계의 직접 import를 검사합니다. 적용 경로는 설정 파일 위치를 기준으로 하므로 VS Code의 패키지별 빠른 검사에도 적용됩니다. Go 회귀 테스트는 모의 DB를 통과하는 HTTP 응답과 로그, 인증·인가, 고정 시계로 재현한 버킷 정책 및 해시 슬롯 동작을 확인합니다. 실제 Tunnel의 신뢰 경로, 운영 DB 및 로그 수집 설정, 운영 부하에서의 지연과 메모리는 별도 환경에서 관찰해야 합니다.
+
 ## 운영 서버
 
 운영 프로젝트 `hangpt-prod`는 `.env.prod`, 전용 네트워크, `hangpt-prod_postgres_data` 볼륨을 사용합니다. Go 바이너리는 멀티스테이지 빌드로 만들고 Alpine 런타임에서 일반 사용자로 실행합니다. 운영 API와 PostgreSQL은 Docker 네트워크에서만 수신합니다. API는 스키마 소유자와 분리된 `hangpt_app` 역할로 접속합니다. `.env.prod`에는 기존 DB 설정과 JWT 키 외에 별도로 생성한 `POSTGRES_APP_PASSWORD`가 필요합니다.
@@ -335,19 +346,29 @@ docker run --rm --network none -w /src \
 
 해시만 실행하면 동시성을 늘릴수록 처리량이 늘고 개별 지연과 힙 피크도 증가했습니다. 슬롯이 둘일 때 1개 조건보다 동일한 버스트에서 한 건을 더 처리했고, 4개 조건보다 포화 응답은 두 건 많았지만 메모리 피크 범위가 낮았습니다. 이 결과로 2개를 로컬 초기값으로 유지합니다. 실제 운영 트래픽에서의 적정값은 별도 관찰이 필요합니다.
 
-아래 명령은 Phase 1 회귀 테스트 커밋에서 비교용 소스를 가져옵니다. 스크립트는 로컬 Docker 소켓을 사용하며, 각 실행마다 새 임시 Compose 프로젝트로 루프백 `18417`, PostgreSQL `15477`을 사용합니다. 측정 후 만든 컨테이너와 볼륨을 정리합니다.
+소스 준비 회귀 테스트는 Node.js 표준 테스트 러너로 실행합니다. CI는 Node.js 26.15.0을 고정하고 실제 Phase 1 커밋과 현재 소스의 준비 결과를 확인합니다. 로컬에서도 Phase 1 커밋이 포함된 Git 이력이 필요합니다. 이 테스트는 Docker를 사용하지 않습니다.
 
 ```sh
-phase1_ref=$(git log -1 --format=%H --grep='^test(http): strengthen middleware and login policy coverage$')
-test -n "$phase1_ref"
-phase1_dir=$(mktemp -d)
-git archive "$phase1_ref" | tar -xf - -C "$phase1_dir"
-for repetition in 1 2 3; do
-  node scripts/argon2id-http-experiment.mjs "$phase1_dir" phase1
-  for limit in 1 2 4; do
-    node scripts/argon2id-http-experiment.mjs . "$limit"
+node --test scripts/argon2id-experiment-source.test.mjs
+```
+
+아래의 HTTP 실험은 Phase 1 회귀 테스트 커밋을 아카이브하고, 각 실행마다 별도 임시 소스에 계측을 추가합니다. Phase 2에서는 생성자의 동시 실행 한도 인자만 바꿉니다. 생성자나 계측 지점을 하나로 특정할 수 없으면 중단합니다. 로컬 Docker 소켓과 루프백 포트 `18417`, PostgreSQL `15477`을 사용하며, 종료 시 각 실험의 임시 Compose 리소스를 정리합니다.
+
+```sh
+(
+  set -e
+  phase1_ref=48231fd5b2f2f6851e9779a57b7adcc0355f297c
+  phase1_dir=$(mktemp -d)
+  trap 'rm -rf "$phase1_dir"' EXIT
+  git archive -o "$phase1_dir/source.tar" "$phase1_ref"
+  tar -xf "$phase1_dir/source.tar" -C "$phase1_dir"
+  for repetition in 1 2 3; do
+    node scripts/argon2id-http-experiment.mjs "$phase1_dir" phase1
+    for limit in 1 2 4; do
+      node scripts/argon2id-http-experiment.mjs . "$limit"
+    done
   done
-done
+)
 ```
 
 ### 로그인 제한 정책 코어

@@ -4,6 +4,7 @@ linters:
   default: standard
   enable:
     - bodyclose
+    - depguard
     - errorlint
     - gocritic
     - misspell
@@ -13,6 +14,44 @@ linters:
     - sloglint
     - wsl_v5
   settings:
+    depguard:
+      rules:
+        ratelimit:
+          files:
+            - "${config-path}/internal/auth/ratelimit/*.go"
+            - "!${config-path}/internal/auth/ratelimit/account_test.go"
+          allow:
+            - $gostd
+          deny:
+            - pkg: net/http
+              desc: keep HTTP handling outside the rate limiter
+            - pkg: database/sql
+              desc: keep data access outside the rate limiter
+        ratelimit-username-contract-test:
+          files:
+            - "${config-path}/internal/auth/ratelimit/account_test.go"
+          allow:
+            - $gostd
+            - github.com/hangpt/internal/auth$
+            - github.com/hangpt/internal/auth/ratelimit$
+          deny:
+            - pkg: net/http
+            - pkg: database/sql
+        request-and-http-helpers:
+          files:
+            - "${config-path}/internal/requestctx/*.go"
+            - "${config-path}/internal/httpx/*.go"
+          allow:
+            - $gostd
+        handwritten-db:
+          files:
+            - "${config-path}/internal/db/*.go"
+          deny:
+            - pkg: github.com/hangpt/internal/auth
+            - pkg: github.com/hangpt/internal/httpx
+            - pkg: github.com/hangpt/internal/requestctx
+            - pkg: github.com/hangpt/cmd/api
+            - pkg: net/http
     errcheck:
       check-blank: true
     nolintlint:
