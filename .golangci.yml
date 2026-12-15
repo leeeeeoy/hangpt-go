@@ -16,6 +16,15 @@ linters:
   settings:
     depguard:
       rules:
+        login-use-case:
+          files:
+            - "${config-path}/internal/auth/login.go"
+            - "${config-path}/internal/auth/password.go"
+          deny:
+            - pkg: net/http
+            - pkg: github.com/hangpt/internal/httpx
+            - pkg: github.com/hangpt/internal/db
+            - pkg: github.com/jackc/pgx/v5
         ratelimit:
           files:
             - "${config-path}/internal/auth/ratelimit/*.go"

@@ -90,6 +90,12 @@ VS Code에서는 공식 Go 확장(`golang.go`)을 설치하고 저장소 루트�
 
 `depguard`는 위 경계의 직접 import를 검사합니다. 적용 경로는 설정 파일 위치를 기준으로 하므로 VS Code의 패키지별 빠른 검사에도 적용됩니다. Go 회귀 테스트는 모의 DB를 통과하는 HTTP 응답과 로그, 인증·인가, 고정 시계로 재현한 버킷 정책 및 해시 슬롯 동작을 확인합니다. 실제 Tunnel의 신뢰 경로, 운영 DB 및 로그 수집 설정, 운영 부하에서의 지연과 메모리는 별도 환경에서 관찰해야 합니다.
 
+`POST /auth/login`은 `API.Login`에서 본문을 검증하고 검증된 IP와 요청 Context를 `loginService`에 전달합니다. 서비스는 자격 증명과 취소 상태를 확인하고, 요청 제한을 평가한 뒤 사용자 조회, 실제 또는 Dummy Argon2id 검증, JWT 발급을 수행합니다. 핸들러가 서비스 결과를 기존 HTTP 상태·본문·헤더로 변환합니다.
+
+`loginService`는 사용자 조회에 필요한 `loginUserStore` 인터페이스만 사용합니다. `auth.New`는 같은 `*db.Queries`를 쓰는 `sqlcLoginUserStore`를 조립합니다. 이 어댑터는 `GetLoginUser` 결과를 로그인에 필요한 ID와 해시로 변환하고, `pgx.ErrNoRows`를 조회 장애와 구분합니다. 서비스는 인증 API 인스턴스마다 한 번 생성되어 Rate Limiter와 설정된 해시 슬롯을 요청 간에 공유합니다. API 프로세스의 기본 해시 슬롯은 두 개입니다.
+
+`depguard`는 `login.go`와 `password.go`에서 HTTP 및 DB 구현의 직접 import를 제한합니다. 같은 `auth` 패키지의 다른 파일에 있는 함수를 통한 간접 의존은 코드 리뷰와 유스케이스 테스트로 점검합니다.
+
 ## 운영 서버
 
 운영 프로젝트 `hangpt-prod`는 `.env.prod`, 전용 네트워크, `hangpt-prod_postgres_data` 볼륨을 사용합니다. Go 바이너리는 멀티스테이지 빌드로 만들고 Alpine 런타임에서 일반 사용자로 실행합니다. 운영 API와 PostgreSQL은 Docker 네트워크에서만 수신합니다. API는 스키마 소유자와 분리된 `hangpt_app` 역할로 접속합니다. `.env.prod`에는 기존 DB 설정과 JWT 키 외에 별도로 생성한 `POSTGRES_APP_PASSWORD`가 필요합니다.
