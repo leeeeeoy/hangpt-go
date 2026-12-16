@@ -7,6 +7,8 @@ import (
 	"net/netip"
 	"time"
 
+	"github.com/hangpt/internal/access"
+	"github.com/hangpt/internal/access/postgres"
 	"github.com/hangpt/internal/auth"
 	"github.com/hangpt/internal/db"
 )
@@ -20,6 +22,7 @@ func newHTTPHandler(
 ) http.Handler {
 	mux := http.NewServeMux()
 	recent := new(recentRequests)
+	accessService := access.New(postgres.New(queries))
 
 	// Public routes still pass through the connection access policy.
 	registerWeb(mux)
@@ -38,7 +41,7 @@ func newHTTPHandler(
 
 	// Authenticated and administrator routes use the same profile lookup.
 	mux.Handle("GET /users/me", authAPI.Authenticate(http.HandlerFunc(auth.Me)))
-	adminAPI{queries: queries, recent: recent, logger: logger}.register(mux, authAPI)
+	adminAPI{access: accessService, recent: recent, logger: logger}.register(mux, authAPI)
 
-	return logRequests(mux, logger, recent)(enforceAccess(queries, trustedProxy, publicHost)(mux))
+	return logRequests(mux, logger, recent)(enforceAccess(accessService, trustedProxy, publicHost)(mux))
 }

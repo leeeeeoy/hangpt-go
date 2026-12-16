@@ -1,15 +1,13 @@
 package main
 
 import (
-	"context"
 	"errors"
 	"net/http"
 	"net/netip"
 	"net/url"
 	"strings"
-	"time"
 
-	"github.com/hangpt/internal/db"
+	"github.com/hangpt/internal/access"
 	"github.com/hangpt/internal/requestctx"
 )
 
@@ -39,7 +37,11 @@ func requestClientIP(r *http.Request, peer, trustedProxy netip.Addr) (netip.Addr
 	return address.Unmap(), nil
 }
 
-func enforceAccess(queries *db.Queries, trustedProxy netip.Addr, publicHost string) func(http.Handler) http.Handler {
+func enforceAccess(
+	service *access.Service,
+	trustedProxy netip.Addr,
+	publicHost string,
+) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			peer := directPeer(r)
@@ -75,9 +77,7 @@ func enforceAccess(queries *db.Queries, trustedProxy netip.Addr, publicHost stri
 				return
 			}
 
-			ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
-			blocked, err := queries.IsAddressBlocked(ctx, ip.String())
-			cancel()
+			blocked, err := service.IsBlocked(r.Context(), ip)
 			if err != nil {
 				writeAccessError(w, http.StatusServiceUnavailable, "access policy unavailable")
 				return

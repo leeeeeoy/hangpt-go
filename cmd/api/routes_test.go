@@ -34,13 +34,15 @@ func (noAccessRules) Err() error { return nil }
 
 type routeDB struct {
 	db.DBTX
-	t                        *testing.T
-	hash, role, ip, lookupID string
-	blocked                  bool
-	healthErr, accessErr     error
-	checks, logins, profiles int
-	created                  string
-	deleted                  int64
+	t                             *testing.T
+	hash, role, ip, lookupID      string
+	blocked                       bool
+	healthErr, accessErr          error
+	listErr, createErr, deleteErr error
+	checks, logins, profiles      int
+	created                       string
+	deleted                       int64
+	creates, deletes              int
 }
 
 func (d *routeDB) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
@@ -67,10 +69,18 @@ func (d *routeDB) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 			*dest[0].(*int64) = 7
 			*dest[1].(*string) = d.hash
 		case strings.HasPrefix(sql, "-- name: CreateAccessRule "):
+			d.creates++
+			if d.createErr != nil {
+				return d.createErr
+			}
 			d.created = args[0].(string)
 			*dest[0].(*int64) = 9
 			*dest[1].(*string) = d.created
 		case strings.HasPrefix(sql, "-- name: DeleteAccessRule "):
+			d.deletes++
+			if d.deleteErr != nil {
+				return d.deleteErr
+			}
 			d.deleted = args[0].(int64)
 			*dest[0].(*int64) = d.deleted
 		default:
@@ -83,6 +93,9 @@ func (d *routeDB) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 func (d *routeDB) Query(_ context.Context, sql string, _ ...any) (pgx.Rows, error) {
 	if !strings.HasPrefix(sql, "-- name: ListAccessRules ") {
 		d.t.Fatalf("unexpected query %s", sql)
+	}
+	if d.listErr != nil {
+		return nil, d.listErr
 	}
 	return noAccessRules{}, nil
 }
@@ -346,6 +359,64 @@ func TestHTTPRoutesAndRequestLogging(t *testing.T) {
 		t.Fatal("request data leaked into logs")
 	}
 	verifyRouteLogs(t, logs.Bytes(), wantLogs, weightedID, limitedID, createdID, deletedID)
+
+	// Check failure responses separately from the successful audit events above.
+	t.Run("rule failures do not log success", func(t *testing.T) {
+		cid := `{"cidr":"203.0.113.9/24"}`
+		res := send("POST", "/admin/access-rules", cid, "", false)
+		if res.Code != 401 || res.Body.String() != "{\"error\":\"authentication required\"}\n" ||
+			res.Header().Get("WWW-Authenticate") != "Bearer" {
+			t.Fatalf("unauthenticated rule creation: status %d, body %q", res.Code, res.Body.String())
+		}
+		res = send("POST", "/admin/access-rules", cid, login.Token, false)
+		if res.Code != 403 || res.Body.String() != "{\"error\":\"administrator access required\"}\n" ||
+			store.creates != 1 || store.deletes != 1 {
+			t.Fatalf(
+				"unauthorized modification: status %d, creates %d, deletes %d",
+				res.Code,
+				store.creates,
+				store.deletes,
+			)
+		}
+		store.role = "ADMIN"
+		failure := errors.New("fixture storage outage")
+		for _, tc := range []struct {
+			method, path, body, message string
+			storeErr                    error
+			status                      int
+		}{
+			{"POST", "/admin/access-rules", `{"cidr":"bad"}`, "valid IPv4 or IPv6 CIDR required", nil, 400},
+			{"DELETE", "/admin/access-rules/0", "", "invalid access rule ID", nil, 400},
+			{"POST", "/admin/access-rules", cid, "access rule already exists", pgx.ErrNoRows, 409},
+			{"DELETE", "/admin/access-rules/9", "", "access rule not found", pgx.ErrNoRows, 404},
+			{"GET", "/admin/access-rules", "", "access rules unavailable", failure, 503},
+			{"POST", "/admin/access-rules", cid, "access rules unavailable", failure, 503},
+			{"DELETE", "/admin/access-rules/9", "", "access rules unavailable", failure, 503},
+		} {
+			store.listErr, store.createErr, store.deleteErr = tc.storeErr, tc.storeErr, tc.storeErr
+			logStart := logs.Len()
+			res := send(tc.method, tc.path, tc.body, login.Token, false)
+			if res.Code != tc.status || res.Body.String() != tc.message+"\n" ||
+				res.Header().Get("Content-Type") != "text/plain; charset=utf-8" ||
+				res.Header().Get("Cache-Control") != "no-store" {
+				t.Fatalf(
+					"%s %s: status %d, body %q, headers %v",
+					tc.method,
+					tc.path,
+					res.Code,
+					res.Body.String(),
+					res.Header(),
+				)
+			}
+			if output := logs.String()[logStart:]; strings.Contains(output, "access rule created") ||
+				strings.Contains(output, "access rule deleted") || strings.Contains(output, failure.Error()) {
+				t.Fatalf("unexpected audit or storage details for %s %s", tc.method, tc.path)
+			}
+		}
+		if store.creates != 3 || store.deletes != 3 {
+			t.Fatalf("failed input unexpectedly reached storage: creates %d, deletes %d", store.creates, store.deletes)
+		}
+	})
 }
 
 func verifyRouteLogs(

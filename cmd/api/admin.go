@@ -1,27 +1,22 @@
 package main
 
 import (
-	"context"
 	"errors"
 	"log/slog"
 	"net/http"
 	"net/netip"
 	"strconv"
-	"strings"
-	"time"
 
-	"github.com/jackc/pgx/v5"
-
+	"github.com/hangpt/internal/access"
 	"github.com/hangpt/internal/auth"
-	"github.com/hangpt/internal/db"
 	"github.com/hangpt/internal/httpx"
 	"github.com/hangpt/internal/requestctx"
 )
 
 type adminAPI struct {
-	queries *db.Queries
-	recent  *recentRequests
-	logger  *slog.Logger
+	access *access.Service
+	recent *recentRequests
+	logger *slog.Logger
 }
 
 type accessRule struct {
@@ -53,16 +48,14 @@ func (a adminAPI) listRules(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "access policy unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
-	defer cancel()
-	rows, err := a.queries.ListAccessRules(ctx)
+	rows, err := a.access.List(r.Context())
 	if err != nil {
 		http.Error(w, "access rules unavailable", http.StatusServiceUnavailable)
 		return
 	}
 	rules := make([]accessRule, 0, len(rows))
 	for _, row := range rows {
-		rules = append(rules, accessRule{ID: row.ID, CIDR: row.Cidr})
+		rules = append(rules, accessRule(row))
 	}
 	httpx.WriteJSON(w, http.StatusOK, struct {
 		ClientIP string       `json:"client_ip"`
@@ -87,29 +80,26 @@ func (a adminAPI) createRule(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid access rule", http.StatusBadRequest)
 		return
 	}
-	network, err := netip.ParsePrefix(strings.TrimSpace(input.CIDR))
-	if err != nil || network.Addr().Is4In6() {
-		http.Error(w, "valid IPv4 or IPv6 CIDR required", http.StatusBadRequest)
-		return
-	}
 	ip, ok := requestctx.ClientIP(r.Context())
 	if !ok {
-		http.Error(w, "access policy unavailable", http.StatusServiceUnavailable)
-		return
-	}
-	if network.Contains(ip) {
-		http.Error(w, "rule would block your connection", http.StatusUnprocessableEntity)
-		return
+		ip = netip.Addr{}
 	}
 
-	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
-	defer cancel()
-	row, err := a.queries.CreateAccessRule(ctx, network.Masked().String())
-	if errors.Is(err, pgx.ErrNoRows) {
+	rule, err := a.access.Create(r.Context(), input.CIDR, ip)
+	switch {
+	case errors.Is(err, access.ErrInvalidCIDR):
+		http.Error(w, "valid IPv4 or IPv6 CIDR required", http.StatusBadRequest)
+		return
+	case errors.Is(err, access.ErrInvalidIP):
+		http.Error(w, "access policy unavailable", http.StatusServiceUnavailable)
+		return
+	case errors.Is(err, access.ErrSelfBlock):
+		http.Error(w, "rule would block your connection", http.StatusUnprocessableEntity)
+		return
+	case errors.Is(err, access.ErrRuleExists):
 		http.Error(w, "access rule already exists", http.StatusConflict)
 		return
-	}
-	if err != nil {
+	case err != nil:
 		http.Error(w, "access rules unavailable", http.StatusServiceUnavailable)
 		return
 	}
@@ -117,10 +107,10 @@ func (a adminAPI) createRule(w http.ResponseWriter, r *http.Request) {
 		r.Context(),
 		"access rule created",
 		"actor_id", actor.ID,
-		"rule_id", row.ID,
+		"rule_id", rule.ID,
 		"request_id", requestctx.ID(r.Context()),
 	)
-	httpx.WriteJSON(w, http.StatusCreated, accessRule{ID: row.ID, CIDR: row.Cidr})
+	httpx.WriteJSON(w, http.StatusCreated, accessRule(rule))
 }
 
 func (a adminAPI) deleteRule(w http.ResponseWriter, r *http.Request) {
@@ -134,10 +124,8 @@ func (a adminAPI) deleteRule(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid access rule ID", http.StatusBadRequest)
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
-	defer cancel()
-	deletedID, err := a.queries.DeleteAccessRule(ctx, id)
-	if errors.Is(err, pgx.ErrNoRows) {
+	deletedID, err := a.access.Delete(r.Context(), id)
+	if errors.Is(err, access.ErrRuleNotFound) {
 		http.Error(w, "access rule not found", http.StatusNotFound)
 		return
 	}
