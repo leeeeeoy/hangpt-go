@@ -16,6 +16,24 @@ linters:
   settings:
     depguard:
       rules:
+        access-policy:
+          files:
+            - "${config-path}/internal/access/*.go"
+          allow:
+            - $gostd
+          deny:
+            - pkg: net/http
+            - pkg: database/sql
+        access-postgres:
+          files:
+            - "${config-path}/internal/access/postgres/*.go"
+          allow:
+            - $gostd
+            - github.com/hangpt/internal/access$
+            - github.com/hangpt/internal/db$
+            - github.com/jackc/pgx/v5
+          deny:
+            - pkg: net/http
         login-use-case:
           files:
             - "${config-path}/internal/auth/login.go"
@@ -56,6 +74,7 @@ linters:
           files:
             - "${config-path}/internal/db/*.go"
           deny:
+            - pkg: github.com/hangpt/internal/access
             - pkg: github.com/hangpt/internal/auth
             - pkg: github.com/hangpt/internal/httpx
             - pkg: github.com/hangpt/internal/requestctx

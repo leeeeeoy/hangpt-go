@@ -84,6 +84,8 @@ VS Code에서는 공식 Go 확장(`golang.go`)을 설치하고 저장소 루트�
 | 패키지 | 책임과 의존성 경계 |
 | --- | --- |
 | `cmd/api`, `internal/auth` | 서버·미들웨어 조립과 HTTP 인증·인가를 담당합니다. 기존 의존 방향을 유지합니다. |
+| `internal/access` | IP 차단 조회와 규칙 관리, CIDR 검증·마스킹, 현재 연결 자기 차단 방지, 각 저장소 작업의 2초 제한을 담당합니다. |
+| `internal/access/postgres` | 같은 sqlc Queries로 접근 규칙 SQL을 실행하고 DB 반환값과 중복·미존재 결과를 접근 제어 모델로 변환합니다. |
 | `internal/auth/ratelimit` | 시간 크레딧, 버킷 차감, TTL과 동시성 정책을 담당합니다. 표준 라이브러리만 허용하며 `net/http`와 `database/sql` 계열은 제한합니다. 외부 테스트 파일 `account_test.go`만 실제 사용자 이름 정규화 계약을 확인하기 위해 `auth`와 `ratelimit`를 가져올 수 있습니다. |
 | `internal/requestctx`, `internal/httpx` | 각각 요청 단위 값 저장·조회, HTTP 변환을 담당하며 표준 라이브러리만 허용합니다. |
 | `internal/db` | PostgreSQL 데이터 접근을 담당합니다. 직접 작성한 Go 소스의 인증·HTTP 역방향 import를 제한합니다. 현재 sqlc 생성 파일은 기존 생성 코드 제외 규칙이 적용되어 depguard 검사 범위에서 빠집니다. |
@@ -95,6 +97,10 @@ VS Code에서는 공식 Go 확장(`golang.go`)을 설치하고 저장소 루트�
 `loginService`는 사용자 조회에 필요한 `loginUserStore` 인터페이스만 사용합니다. `auth.New`는 같은 `*db.Queries`를 쓰는 `sqlcLoginUserStore`를 조립합니다. 이 어댑터는 `GetLoginUser` 결과를 로그인에 필요한 ID와 해시로 변환하고, `pgx.ErrNoRows`를 조회 장애와 구분합니다. 서비스는 인증 API 인스턴스마다 한 번 생성되어 Rate Limiter와 설정된 해시 슬롯을 요청 간에 공유합니다. API 프로세스의 기본 해시 슬롯은 두 개입니다.
 
 `depguard`는 `login.go`와 `password.go`에서 HTTP 및 DB 구현의 직접 import를 제한합니다. 같은 `auth` 패키지의 다른 파일에 있는 함수를 통한 간접 의존은 코드 리뷰와 유스케이스 테스트로 점검합니다.
+
+접근 제어는 `cmd/api`에서 서비스와 PostgreSQL 어댑터를 한 번 조립해 접근 미들웨어와 관리자 API에 공유합니다. 서비스가 `RuleStore` 계약을 소유하고, PostgreSQL 어댑터가 그 계약과 sqlc에 의존합니다. 프록시 신뢰, HTTPS 리다이렉트·HSTS, `/healthz` 예외, 관리자 인가, 응답 변환과 감사 로그는 HTTP 계층에서 처리합니다. DB 작업 Context는 저장소 호출이 끝날 때 해제하며, 감사 로그는 요청 Context를 사용합니다.
+
+Phase B의 로그인 검사는 특정 파일의 import를 대상으로 하고, 접근 제어는 별도 Go 패키지와 패키지 디렉터리 전체를 대상으로 합니다. 코어와 코어 테스트는 표준 라이브러리를 사용하며 HTTP와 SQL import를 제한합니다. 어댑터와 어댑터 테스트에는 접근 제어 계약, sqlc, pgx 의존성을 허용합니다. 규칙은 직접 import를 검사하며, 정책과 SQL의 실제 동작은 서비스·어댑터·HTTP 회귀 테스트로 검증합니다. `internal/db`의 sqlc 생성 파일은 기존 생성 코드 제외 규칙을 따릅니다.
 
 ## 운영 서버
 
